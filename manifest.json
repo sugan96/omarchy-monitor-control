@@ -4,7 +4,7 @@
   "name": "Monitor Control",
   "version": "0.3.0",
   "author": "sugan",
-  "description": "Monitor brightness, HDR, SDR tuning and refresh rate from the bar",
+  "description": "External monitor brightness over DDC/CI, plus HDR, SDR tuning and refresh rate, from the bar",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "BarWidget.qml" },
   "barWidget": {
