@@ -240,37 +240,62 @@ fit_mode() {
 # plain path is accepted: no quotes, backslashes, spaces or control characters.
 safe_module_path() { [[ $MODULE =~ ^/[A-Za-z0-9._/+@-]+$ && $MODULE != *..* ]]; }
 
-# Echo the file's lines with one marked block (and the blank line setup put
-# beside it) left out. Fails when a begin marker has no end.
-strip_block() {
-  local begin="$1" end="$2" file="$3"
-  awk -v b="$begin" -v e="$end" '
-    { lines[NR] = $0 }
-    END {
-      n = NR; inside = 0
-      for (i = 1; i <= n; i++) {
-        if (!inside && lines[i] == b) { inside = 1; start = i; continue }
-        if (inside && lines[i] == e) {
-          inside = 0; drop[start] = i
-          continue
-        }
-      }
-      if (inside) exit 3
-      skip_blank = 0
-      for (i = 1; i <= n; i++) {
-        if (i in drop) {
-          stop = drop[i]
-          # setup puts a blank line after the load block and before the apply
-          # block; take back the one it added.
-          if (b ~ /: load >>>$/ && stop < n && lines[stop + 1] == "") stop++
-          if (b ~ /: apply >>>$/ && out > 0 && kept[out] == "") out--
-          i = stop
-          continue
-        }
-        kept[++out] = lines[i]
-      }
-      for (i = 1; i <= out; i++) print kept[i]
-    }' "$file"
+# setup writes LOAD "\n\n" ORIGINAL "\n" APPLY "\n", and unsetup takes back
+# exactly those bytes, so the file comes back byte for byte: with or without
+# its last newline, with trailing blank lines, or empty. That's why the file
+# is read whole into TEXT here and not through $(...) or awk, which drop or
+# add a final newline.
+
+# Read a file into TEXT, every byte of it.
+slurp() {
+  TEXT=$(cat -- "$1" && printf x) || return 1
+  TEXT=${TEXT%x}
+}
+
+# Take one marked block (load or apply) out of TEXT, with the separator setup
+# put beside it. Returns 1 when there is none, 3 when its begin marker has no
+# end marker after it.
+cut_block() {
+  local kind="$1" begin="$2" end="$3" nl=$'\n' before after
+  if [[ $TEXT == "$begin$nl"* ]]; then
+    before="" after=${TEXT#"$begin$nl"}
+  elif [[ $TEXT == *"$nl$begin$nl"* ]]; then
+    before=${TEXT%%"$nl$begin$nl"*}$nl after=${TEXT#*"$nl$begin$nl"}
+  else
+    return 1
+  fi
+  if [[ $after == "$end$nl"* || $after == "$end" ]]; then
+    after=${after#"$end"}
+  elif [[ $after == *"$nl$end$nl"* || $after == *"$nl$end" ]]; then
+    after=${after#*"$nl$end"}
+  else
+    return 3
+  fi
+  after=${after#"$nl"}
+  if [[ $kind == load ]]; then
+    # The blank line after it.
+    after=${after#"$nl"}
+  elif [[ -z $after ]]; then
+    # At the end: the newline before it, which ended the original (or the
+    # load block's blank line, in a file that was empty).
+    before=${before%"$nl"}
+  elif [[ $before == *"$nl$nl" ]]; then
+    # Moved up by hand: the blank line before it.
+    before=${before%"$nl"}
+  fi
+  TEXT=$before$after
+}
+
+# Take every Monitor Control block out of TEXT. Fails on an unmatched marker.
+cut_blocks() {
+  local rc
+  while :; do
+    cut_block load "$LOAD_BEGIN" "$LOAD_END" && continue
+    rc=$?; ((rc == 1)) || return "$rc"
+    cut_block apply "$APPLY_BEGIN" "$APPLY_END" && continue
+    rc=$?; ((rc == 1)) || return "$rc"
+    return 0
+  done
 }
 
 has_line() { grep -Fxq -- "$1" "$2" 2>/dev/null; }
@@ -330,7 +355,7 @@ rewrite_monitors() {
   local target="$1" content="$2" tmp
   cp -p -- "$target" "$target.bak.$(date +%s)"
   tmp=$(mktemp "$target.XXXXXX")
-  printf '%s\n' "$content" >"$tmp"
+  printf '%s' "$content" >"$tmp"
   chmod --reference="$target" "$tmp"
   mv -f -- "$tmp" "$target"
 }
@@ -351,7 +376,7 @@ setup() {
   safe_module_path || { echo "The plugin's path can't be written into Lua safely: $MODULE" >&2; exit 2; }
   [[ -f $MODULE ]] || die "Missing $MODULE"
 
-  local target body
+  local target
   target=$(readlink -f -- "$MONITORS_LUA")
   [[ -w $target ]] || { echo "$target is not writable" >&2; exit 2; }
 
@@ -361,11 +386,10 @@ setup() {
   fi
 
   # Take out any earlier block (another install path), then add both.
-  body=$(strip_block "$LOAD_BEGIN" "$LOAD_END" "$target") ||
+  slurp "$target" || die "Can't read $target"
+  cut_blocks ||
     { echo "$target has a Monitor Control block without its end marker; fix it by hand" >&2; exit 2; }
-  body=$(strip_block "$APPLY_BEGIN" "$APPLY_END" /dev/stdin <<<"$body") ||
-    { echo "$target has a Monitor Control block without its end marker; fix it by hand" >&2; exit 2; }
-  if ends_in_return /dev/stdin <<<"$body"; then
+  if ends_in_return /dev/stdin <<<"$TEXT"; then
     echo "$target ends in a return statement, so nothing can be added after it" >&2
     exit 2
   fi
@@ -396,23 +420,22 @@ if o and o.monitor_control then o.monitor_control.apply() end
 $APPLY_END
 LUA
 )
-  rewrite_monitors "$target" "$load"$'\n\n'"$body"$'\n\n'"$apply"
+  rewrite_monitors "$target" "$load"$'\n\n'"$TEXT"$'\n'"$apply"$'\n'
   status_json
 }
 
 unsetup() {
   [[ -f $MONITORS_LUA ]] || { status_json; return 0; }
-  local target body
+  local target
   target=$(readlink -f -- "$MONITORS_LUA")
   if ! has_line "$LOAD_BEGIN" "$target" && ! has_line "$APPLY_BEGIN" "$target"; then
     status_json
     return 0
   fi
-  body=$(strip_block "$LOAD_BEGIN" "$LOAD_END" "$target") ||
+  slurp "$target" || die "Can't read $target"
+  cut_blocks ||
     { echo "$target has a Monitor Control block without its end marker; fix it by hand" >&2; exit 2; }
-  body=$(strip_block "$APPLY_BEGIN" "$APPLY_END" /dev/stdin <<<"$body") ||
-    { echo "$target has a Monitor Control block without its end marker; fix it by hand" >&2; exit 2; }
-  rewrite_monitors "$target" "$body"
+  rewrite_monitors "$target" "$TEXT"
   status_json
 }
 
