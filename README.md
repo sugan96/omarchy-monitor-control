@@ -40,7 +40,7 @@ Hyprland reloads its config whenever `monitors.lua` changes, so the controls wor
 
 ## Usage
 
-The bar shows a monitor icon, with sparkles while HDR is on. Hover it for the monitor, HDR state and brightness. Scroll on it to change brightness in 5% steps. Right-click switches HDR once setup is done. Left-click opens the card.
+The bar shows a monitor icon, with "HDR" written inside its screen while HDR is on. Hover it for the monitor, HDR state and brightness. Scroll on it to change brightness in 5% steps. Right-click switches HDR once setup is done. Left-click opens the card.
 
 The card, from top to bottom:
 
