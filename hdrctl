@@ -1,35 +1,68 @@
 #!/usr/bin/env bash
-# hdrctl: read and change the HDR settings that ~/.config/hypr/hdr.lua applies.
+# hdrctl: the Monitor Control plugin's helper. It owns the settings file that
+# hypr/monitor-control.lua applies, sets up the Hyprland side, and reads and
+# sets the monitor's own brightness over DDC/CI. Every command that prints
+# prints JSON on stdout; errors go to stderr with a non-zero exit.
 #
-#   hdrctl state                 print settings + monitor as JSON
+#   hdrctl state                 print settings, monitor and setup as JSON
 #   hdrctl set KEY VALUE [...]   change settings, apply, print state
 #   hdrctl toggle                flip HDR on/off, apply, print state
-#   hdrctl apply                 re-apply the saved settings
-#   hdrctl brightness [N|+N|-N]  read, set or step the monitor's own
-#                                brightness over DDC/CI, print it as JSON
+#   hdrctl apply                 ask Hyprland to re-apply the saved settings
+#   hdrctl brightness [N|+N|-N]  read, set or step the monitor's brightness
+#   hdrctl status                print whether the Hyprland side is set up
+#   hdrctl setup                 load the module from hypr/monitors.lua
+#   hdrctl unsetup               take it out again
+#
+# Exit codes: 0 ok, 1 error, 2 setup refused (no monitors.lua, unsafe path or
+# file), 3 setup needed (apply with the module not set up).
 #
 # Brightness is the monitor's backlight setting (VCP 0x10), not a Hyprland
-# setting, so it is not kept in the settings file. The I2C bus of the HDR
-# monitor is cached in a file of its own, so a brightness call running beside
-# an HDR call never rewrites the settings the other one is saving.
+# setting, so it is not kept in the settings file. The I2C bus of the monitor
+# is cached in a file of its own, so a brightness call running beside an HDR
+# call never rewrites the settings the other one is saving.
 #
 # Every value is checked against a fixed pattern before it is written, and
 # nothing from the state file or the command line reaches a shell or Lua
-# string: Hyprland is only ever asked to run o.sugan_hdr.apply().
+# string: Hyprland is only ever asked to run o.monitor_control.apply().
 
 set -euo pipefail
 
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sugan-hdr"
+PLUGIN_DIR=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+MODULE="$PLUGIN_DIR/hypr/monitor-control.lua"
+
+STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+STATE_DIR="$STATE_HOME/omarchy-monitor-control"
 STATE="$STATE_DIR/settings"
+# Where version 0.2 (sugan.hdr) kept its settings; copied once, never removed.
+OLD_STATE="$STATE_HOME/sugan-hdr/settings"
+BUS_FILE="$STATE_DIR/ddc-bus"
+
+HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+MONITORS_LUA="$HYPR_DIR/monitors.lua"
+
+# Marker lines around the two blocks setup writes into monitors.lua.
+LOAD_BEGIN="-- >>> omarchy-monitor-control: load >>>"
+LOAD_END="-- <<< omarchy-monitor-control: load <<<"
+APPLY_BEGIN="-- >>> omarchy-monitor-control: apply >>>"
+APPLY_END="-- <<< omarchy-monitor-control: apply <<<"
+
 # mode is the mode in use; mode_sdr and mode_hdr remember the last one picked
 # in each, so switching HDR brings that one back. "unset" until first seeded.
+# hdr_max_refresh is the fastest rate 10-bit may run at; 0 = no limit.
 KEYS=(output enabled auto_hdr sdrbrightness sdrsaturation mode hdr_max_refresh mode_auto mode_sdr mode_hdr)
 declare -A S=(
   [output]="" [enabled]=0 [auto_hdr]=0 [sdrbrightness]=1.0 [sdrsaturation]=1.0
-  [mode]="" [hdr_max_refresh]=98 [mode_auto]=0 [mode_sdr]=unset [mode_hdr]=unset
+  [mode]="" [hdr_max_refresh]=0 [mode_auto]=0 [mode_sdr]=unset [mode_hdr]=unset
 )
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
+
+# Copy the settings of the plugin's earlier identity once, if there are none.
+migrate() {
+  [[ -e $STATE || ! -f $OLD_STATE ]] && return 0
+  mkdir -p "$STATE_DIR"
+  cp -p -- "$OLD_STATE" "$STATE" 2>/dev/null || true
+}
 
 load() {
   [[ -f $STATE ]] || return 0
@@ -38,6 +71,21 @@ load() {
     k=${line%%=*}
     [[ $k =~ ^[a-z_]+$ && -v S[$k] ]] && S[$k]=${line#*=}
   done <"$STATE"
+  # A value the file was edited into: back to its default, so nothing below
+  # works from something it can't parse.
+  [[ ${S[enabled]} =~ ^[01]$ ]] || S[enabled]=0
+  [[ ${S[auto_hdr]} =~ ^[01]$ ]] || S[auto_hdr]=0
+  [[ ${S[mode_auto]} =~ ^[01]$ ]] || S[mode_auto]=0
+  num_between "${S[sdrbrightness]}" 0.5 2.0 || S[sdrbrightness]=1.0
+  num_between "${S[sdrsaturation]}" 0.5 1.5 || S[sdrsaturation]=1.0
+  valid_limit "${S[hdr_max_refresh]}" || S[hdr_max_refresh]=0
+  valid_output_text "${S[output]}" || S[output]=""
+  local m
+  for m in mode mode_sdr mode_hdr; do
+    [[ ${S[$m]} == unset && $m != mode ]] && continue
+    [[ -z ${S[$m]} ]] || valid_mode_text "${S[$m]}" || S[$m]=""
+  done
+  return 0
 }
 
 save() {
@@ -48,12 +96,22 @@ save() {
   mv -f "$tmp" "$STATE"
 }
 
-monitors() { hyprctl monitors all -j; }
+# --- Monitors ---------------------------------------------------------------
 
-# The HDR monitor: the one whose description starts with S[output].
+# Read once per run (read_monitors in main), so the many lookups below, most
+# of them in subshells, all see the same list and Hyprland is asked once.
+# Without Hyprland running the list is empty.
+MONITORS_JSON="[]"
+read_monitors() {
+  MONITORS_JSON=$(hyprctl monitors all -j 2>/dev/null) || MONITORS_JSON=""
+  jq -e 'type == "array"' <<<"$MONITORS_JSON" >/dev/null 2>&1 || MONITORS_JSON="[]"
+}
+monitors() { printf '%s\n' "$MONITORS_JSON"; }
+
+# The controlled monitor: the enabled one whose description starts with output.
 target() {
   monitors | jq -c --arg p "${S[output]}" \
-    'map(select($p != "" and (.description | startswith($p)) and (.disabled | not))) | first // empty'
+    'map(select($p != "" and ((.description // "") | startswith($p)) and (.disabled | not))) | first // empty'
 }
 
 # With no monitor chosen yet, pick the first one that reports HDR support.
@@ -61,13 +119,49 @@ autodetect() {
   [[ -n ${S[output]} ]] && return 0
   local d
   d=$(monitors | jq -r 'map(select(.hardwareDetails.hdr == true and (.disabled | not))) | first | .description // empty')
-  [[ -n $d ]] && S[output]=$d
+  valid_output_text "$d" && S[output]=$d
   return 0
 }
 
+# --- Validation -------------------------------------------------------------
+
 num_between() { awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v ~ /^[0-9]+(\.[0-9]+)?$/ && v+0 >= lo && v+0 <= hi) }'; }
 
+# 0 (no limit) or a rate from 24 to 1000 Hz, at most 3 decimals.
+valid_limit() {
+  [[ $1 =~ ^[0-9]{1,4}(\.[0-9]{1,3})?$ ]] || return 1
+  awk -v v="$1" 'BEGIN { exit !(v+0 == 0 || (v+0 >= 24 && v+0 <= 1000)) }'
+}
+
+valid_mode_text() { [[ $1 =~ ^[0-9]{2,5}x[0-9]{2,5}@[0-9]{1,4}(\.[0-9]{1,3})?$ ]]; }
+
+# A monitor description: printable, one line, bounded.
+valid_output_text() { [[ -n $1 && ${#1} -le 200 && $1 != *[[:cntrl:]]* ]]; }
+
+validate() {
+  local k="$1" v="$2" mon="$3"
+  case $k in
+    enabled | auto_hdr) [[ $v =~ ^[01]$ ]] ;;
+    sdrbrightness) num_between "$v" 0.5 2.0 ;;
+    sdrsaturation) num_between "$v" 0.5 1.5 ;;
+    hdr_max_refresh) valid_limit "$v" ;;
+    mode)
+      [[ -z $v ]] || { valid_mode_text "$v" &&
+        jq -e --arg m "${v}Hz" '.availableModes | index($m)' <<<"$mon" >/dev/null; } ;;
+    output)
+      # The full description of a connected, enabled, HDR-capable monitor.
+      valid_output_text "$v" &&
+        monitors | jq -e --arg d "$v" \
+          'any(.[]; .description == $d and .hardwareDetails.hdr == true and (.disabled | not))' >/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
+# --- Modes ------------------------------------------------------------------
+
 ten_bit() { [[ ${S[enabled]} == 1 || ${S[auto_hdr]} == 1 ]]; }
+
+limited() { awk -v m="${S[hdr_max_refresh]}" 'BEGIN { exit !(m+0 > 0) }'; }
 
 # Which remembered mode belongs to the current HDR state.
 slot() { [[ ${S[enabled]} == 1 ]] && echo mode_hdr || echo mode_sdr; }
@@ -84,27 +178,28 @@ seed_slots() {
   return 0
 }
 
-# Switch HDR on or off and bring back the mode last picked for that state,
-# if the monitor still offers it. fit_mode then applies the 10-bit limit.
-switch_hdr() {
-  local want="$1" mon="$2" saved
-  [[ $want == "${S[enabled]}" ]] && return 0
-  S[enabled]=$want
-  saved=${S[$(slot)]}
-  validate mode "$saved" "$mon" || saved=""
-  S[mode]=$saved
-  S[mode_auto]=0
-}
-
-# 10-bit at 4K needs more bandwidth than 8-bit. When 10-bit is on and the
-# monitor would run faster than hdr_max_refresh, pin the fastest mode at the
-# current resolution that fits, and remember the pin was ours (mode_auto) so
-# turning 10-bit off can let the config's mode back.
+# Settle the mode to run: the one last picked for the current HDR state (or
+# the config's, when none was), unless 10-bit is on with a limit set and that
+# would run faster than the limit. Then pin the fastest mode at the current
+# resolution that fits, and remember the pin was ours (mode_auto) so it is let
+# go once it isn't needed.
 fit_mode() {
-  local mon="$1"
-  if ten_bit; then
-    local rate
-    if [[ -n ${S[mode]} ]]; then rate=${S[mode]##*@}; else rate=$(jq -r '.refreshRate' <<<"$mon"); fi
+  local mon="$1" wanted rate
+  wanted=${S[$(slot)]}
+  validate mode "$wanted" "$mon" || wanted=""
+
+  if ten_bit && limited; then
+    if [[ -n $wanted ]]; then
+      rate=${wanted##*@}
+    elif [[ ${S[mode_auto]} == 0 && -z ${S[mode]} ]]; then
+      rate=$(jq -r '.refreshRate' <<<"$mon")  # the config's mode, running now
+    else
+      # Pinned by us, so what the config would run is not known: assume the
+      # fastest rate at this resolution.
+      rate=$(jq -r '"\(.width)x\(.height)" as $res
+        | [.availableModes[] | sub("Hz$"; "") | select(startswith($res + "@")) | split("@")[1] | tonumber]
+        | max // 0' <<<"$mon")
+    fi
     if awk -v r="$rate" -v m="${S[hdr_max_refresh]}" 'BEGIN { exit !(r+0 > m+0.5) }'; then
       local best
       best=$(jq -r --argjson max "${S[hdr_max_refresh]}" '
@@ -115,43 +210,227 @@ fit_mode() {
       [[ -n $best ]] || die "No mode at or below ${S[hdr_max_refresh]} Hz at this resolution"
       S[mode]=$best
       S[mode_auto]=1
+      return 0
     fi
-  elif [[ ${S[mode_auto]} == 1 ]]; then
-    S[mode]=""
-    S[mode_auto]=0
+  fi
+  S[mode]=$wanted
+  S[mode_auto]=0
+}
+
+# --- Hyprland integration ---------------------------------------------------
+
+# The module path is written into monitors.lua as a Lua string, so only a
+# plain path is accepted: no quotes, backslashes, spaces or control characters.
+safe_module_path() { [[ $MODULE =~ ^/[A-Za-z0-9._/+@-]+$ && $MODULE != *..* ]]; }
+
+# Echo the file's lines with one marked block (and the blank line setup put
+# beside it) left out. Fails when a begin marker has no end.
+strip_block() {
+  local begin="$1" end="$2" file="$3"
+  awk -v b="$begin" -v e="$end" '
+    { lines[NR] = $0 }
+    END {
+      n = NR; inside = 0
+      for (i = 1; i <= n; i++) {
+        if (!inside && lines[i] == b) { inside = 1; start = i; continue }
+        if (inside && lines[i] == e) {
+          inside = 0; drop[start] = i
+          continue
+        }
+      }
+      if (inside) exit 3
+      skip_blank = 0
+      for (i = 1; i <= n; i++) {
+        if (i in drop) {
+          stop = drop[i]
+          # setup puts a blank line after the load block and before the apply
+          # block; take back the one it added.
+          if (b ~ /: load >>>$/ && stop < n && lines[stop + 1] == "") stop++
+          if (b ~ /: apply >>>$/ && out > 0 && kept[out] == "") out--
+          i = stop
+          continue
+        }
+        kept[++out] = lines[i]
+      }
+      for (i = 1; i <= out; i++) print kept[i]
+    }' "$file"
+}
+
+has_line() { grep -Fxq -- "$1" "$2" 2>/dev/null; }
+
+# The module path the load block names, if there is one.
+installed_module() {
+  awk -v b="$LOAD_BEGIN" -v e="$LOAD_END" '
+    $0 == b { inside = 1; next }
+    $0 == e { inside = 0 }
+    inside && /^  local module = "/ { sub(/^  local module = "/, ""); sub(/"$/, ""); print; exit }' "$1"
+}
+
+status_json() {
+  local file="" exists=false lua=false installed=false current=false legacy=false
+  local module_in="" ddc=false reason=""
+  [[ -f $HYPR_DIR/hyprland.lua ]] && lua=true
+  if [[ -f $MONITORS_LUA ]]; then
+    exists=true
+    file=$(readlink -f -- "$MONITORS_LUA")
+    if has_line "$LOAD_BEGIN" "$file" && has_line "$LOAD_END" "$file" &&
+      has_line "$APPLY_BEGIN" "$file" && has_line "$APPLY_END" "$file"; then
+      installed=true
+      module_in=$(installed_module "$file")
+      [[ $module_in == "$MODULE" ]] && current=true
+    fi
+    # The hand-made setup this plugin started as: a require of hypr.hdr.
+    grep -Eq '^[^-]*require\(["'\'']hypr\.hdr["'\'']\)' "$file" && legacy=true
+  fi
+  command -v ddcutil >/dev/null 2>&1 && ddc=true
+  if [[ $lua == false ]]; then reason="no-lua-config"
+  elif [[ $exists == false ]]; then reason="no-monitors-lua"
+  elif ! safe_module_path; then reason="unsafe-path"
+  fi
+  jq -n --argjson installed "$installed" --argjson current "$current" \
+    --argjson lua "$lua" --argjson exists "$exists" --argjson legacy "$legacy" \
+    --argjson ddc "$ddc" --arg module "$MODULE" --arg moduleIn "$module_in" \
+    --arg monitorsLua "$MONITORS_LUA" --arg reason "$reason" '
+    {
+      installed: $installed,
+      current: $current,
+      luaConfig: $lua,
+      monitorsLua: $monitorsLua,
+      monitorsLuaExists: $exists,
+      module: $module,
+      installedModule: $moduleIn,
+      legacyHdrModule: $legacy,
+      ddcutil: $ddc,
+      canSetup: ($reason == ""),
+      reason: $reason
+    }'
+}
+
+# Write lines to monitors.lua through any symlink, backing the file up first.
+# Hyprland reloads on every write, so build the new file beside the real one
+# and rename it into place in one step.
+rewrite_monitors() {
+  local target="$1" content="$2" tmp
+  cp -p -- "$target" "$target.bak.$(date +%s)"
+  tmp=$(mktemp "$target.XXXXXX")
+  printf '%s\n' "$content" >"$tmp"
+  chmod --reference="$target" "$tmp"
+  mv -f -- "$tmp" "$target"
+}
+
+# Lua cannot have a statement after a return, so a file ending in one can't
+# take the apply block.
+ends_in_return() {
+  awk '
+    /^[[:space:]]*$/ || /^[[:space:]]*--/ { next }
+    { last = $0 }
+    END { exit !(last ~ /^[[:space:]]*return([[:space:](]|$)/) }' "$1"
+}
+
+setup() {
+  [[ -f $HYPR_DIR/hyprland.lua ]] ||
+    { echo "No Hyprland Lua config at $HYPR_DIR/hyprland.lua; this needs Omarchy's Hyprland Lua config" >&2; exit 2; }
+  [[ -f $MONITORS_LUA ]] || { echo "No $MONITORS_LUA to set up in" >&2; exit 2; }
+  safe_module_path || { echo "The plugin's path can't be written into Lua safely: $MODULE" >&2; exit 2; }
+  [[ -f $MODULE ]] || die "Missing $MODULE"
+
+  local target body
+  target=$(readlink -f -- "$MONITORS_LUA")
+  [[ -w $target ]] || { echo "$target is not writable" >&2; exit 2; }
+
+  if [[ $(status_json | jq -r '.installed and .current') == true ]]; then
+    status_json
+    return 0
+  fi
+
+  # Take out any earlier block (another install path), then add both.
+  body=$(strip_block "$LOAD_BEGIN" "$LOAD_END" "$target") ||
+    { echo "$target has a Monitor Control block without its end marker; fix it by hand" >&2; exit 2; }
+  body=$(strip_block "$APPLY_BEGIN" "$APPLY_END" /dev/stdin <<<"$body") ||
+    { echo "$target has a Monitor Control block without its end marker; fix it by hand" >&2; exit 2; }
+  if ends_in_return /dev/stdin <<<"$body"; then
+    echo "$target ends in a return statement, so nothing can be added after it" >&2
+    exit 2
+  fi
+
+  local load apply
+  load=$(cat <<LUA
+$LOAD_BEGIN
+-- Monitor Control (Omarchy bar plugin): wrap hl.monitor before any rule below,
+-- so each rule for the controlled monitor carries its HDR settings. Added by
+-- \`hdrctl setup\`; \`hdrctl unsetup\` takes this and the block at the end out.
+do
+  local module = "$MODULE"
+  local file = io.open(module, "r")
+  if file then
+    file:close()
+    local ok, err = pcall(dofile, module)
+    if not ok then print("monitor-control: " .. tostring(err)) end
+  end
+end
+$LOAD_END
+LUA
+)
+  apply=$(cat <<LUA
+$APPLY_BEGIN
+-- Monitor Control: send the controlled monitor's full rule once every rule
+-- above has been seen.
+if o and o.monitor_control then o.monitor_control.apply() end
+$APPLY_END
+LUA
+)
+  rewrite_monitors "$target" "$load"$'\n\n'"$body"$'\n\n'"$apply"
+  status_json
+}
+
+unsetup() {
+  [[ -f $MONITORS_LUA ]] || { status_json; return 0; }
+  local target body
+  target=$(readlink -f -- "$MONITORS_LUA")
+  if ! has_line "$LOAD_BEGIN" "$target" && ! has_line "$APPLY_BEGIN" "$target"; then
+    status_json
+    return 0
+  fi
+  body=$(strip_block "$LOAD_BEGIN" "$LOAD_END" "$target") ||
+    { echo "$target has a Monitor Control block without its end marker; fix it by hand" >&2; exit 2; }
+  body=$(strip_block "$APPLY_BEGIN" "$APPLY_END" /dev/stdin <<<"$body") ||
+    { echo "$target has a Monitor Control block without its end marker; fix it by hand" >&2; exit 2; }
+  rewrite_monitors "$target" "$body"
+  status_json
+}
+
+integration_ready() { [[ $(status_json | jq -r '.installed') == true ]]; }
+
+# Ask Hyprland to apply. Prints ok, setup-needed or failed.
+apply() {
+  if ! integration_ready; then
+    echo setup-needed
+    return 0
+  fi
+  local out
+  if out=$(hyprctl eval 'if o.monitor_control then o.monitor_control.apply() else error("monitor-control is not loaded") end' 2>&1) &&
+    ! grep -qi 'error' <<<"$out"; then
+    echo ok
+  else
+    echo failed
   fi
 }
 
-validate() {
-  local k="$1" v="$2" mon="$3"
-  case $k in
-    enabled | auto_hdr) [[ $v =~ ^[01]$ ]] ;;
-    sdrbrightness) num_between "$v" 0.5 2.0 ;;
-    sdrsaturation) num_between "$v" 0.5 1.5 ;;
-    hdr_max_refresh) [[ $v =~ ^[0-9]{2,3}$ ]] && ((v >= 24 && v <= 360)) ;;
-    mode)
-      [[ -z $v ]] || { [[ $v =~ ^[0-9]+x[0-9]+@[0-9]+(\.[0-9]+)?$ ]] &&
-        jq -e --arg m "${v}Hz" '.availableModes | index($m)' <<<"$mon" >/dev/null; } ;;
-    output)
-      [[ -n $v && ${#v} -le 200 && $v != *$'\n'* ]] &&
-        monitors | jq -e --arg p "$v" 'any(.[]; .description | startswith($p))' >/dev/null ;;
-    *) return 1 ;;
-  esac
-}
-
-apply() {
-  hyprctl eval 'if o.sugan_hdr then o.sugan_hdr.apply() else error("hypr/hdr.lua not loaded") end' >/dev/null 2>&1 ||
-    hyprctl reload >/dev/null
-}
-
 state() {
-  local mon
+  local mon applied="${1:-}"
   mon=$(target)
   [[ -n $mon ]] || mon=null
-  jq -n --argjson mon "$mon" \
+  jq -n --argjson mon "$mon" --argjson all "$(monitors)" --argjson setup "$(status_json)" \
+    --arg applied "$applied" \
     --arg output "${S[output]}" --arg enabled "${S[enabled]}" --arg auto_hdr "${S[auto_hdr]}" \
     --arg sdrbrightness "${S[sdrbrightness]}" --arg sdrsaturation "${S[sdrsaturation]}" \
-    --arg mode "${S[mode]}" --arg max "${S[hdr_max_refresh]}" --arg mode_auto "${S[mode_auto]}" '
+    --arg mode "${S[mode]}" --arg max "${S[hdr_max_refresh]}" --arg mode_auto "${S[mode_auto]}" \
+    --arg mode_sdr "${S[mode_sdr]}" --arg mode_hdr "${S[mode_hdr]}" '
+    def rates($m):
+      "\($m.width)x\($m.height)" as $res
+      | [$m.availableModes[] | sub("Hz$"; "") | select(startswith($res + "@"))
+         | {mode: ., rate: (split("@")[1] | tonumber)}]
+      | unique_by(.rate * 100 | round) | sort_by(-.rate);
     {
       output: $output,
       enabled: ($enabled == "1"),
@@ -160,6 +439,8 @@ state() {
       sdrSaturation: ($sdrsaturation | tonumber),
       mode: $mode,
       modeAuto: ($mode_auto == "1"),
+      modeSdr: $mode_sdr,
+      modeHdr: $mode_hdr,
       hdrMaxRefresh: ($max | tonumber),
       monitor: (if $mon == null then null else {
         name: $mon.name,
@@ -172,31 +453,31 @@ state() {
         sdrBrightness: ($mon.sdrBrightness // 1),
         sdrSaturation: ($mon.sdrSaturation // 1)
       } end),
-      rates: (if $mon == null then [] else
-        "\($mon.width)x\($mon.height)" as $res
-        | [$mon.availableModes[] | sub("Hz$"; "") | select(startswith($res + "@"))
-           | {mode: ., rate: (split("@")[1] | tonumber)}]
-        | unique_by(.rate * 100 | round) | sort_by(-.rate)
-      end)
-    }'
+      monitors: [$all[] | select((.disabled | not) and .hardwareDetails.hdr == true)
+        | {name, description, selected: ($mon != null and .name == $mon.name)}],
+      rates: (if $mon == null then [] else rates($mon) end),
+      setup: $setup
+    } + (if $applied == "" then {} else {applied: $applied} end)'
 }
 
-BUS_FILE="$STATE_DIR/ddc-bus"
+# --- Brightness (DDC/CI) ----------------------------------------------------
 
-# The I2C bus ddcutil reaches the HDR monitor on, found by its DRM connector
+# The I2C bus ddcutil reaches the monitor on, found by its DRM connector
 # (card1-DP-2) and cached; empty when the monitor doesn't answer DDC/CI.
 ddc_bus() {
   local name="$1" bus=""
   if [[ -f $BUS_FILE ]]; then
-    read -r bus <"$BUS_FILE" || true
-    [[ $bus =~ ^[0-9]+$ ]] && { printf '%s' "$bus"; return 0; }
+    local cached_name=""
+    read -r bus cached_name <"$BUS_FILE" || true
+    [[ $bus =~ ^[0-9]+$ && $cached_name == "$name" ]] && { printf '%s' "$bus"; return 0; }
+    bus=""
   fi
   bus=$(ddcutil detect --terse 2>/dev/null | awk -v want="$name" '
     /I2C bus:/ { split($NF, p, "-"); bus = p[length(p)] }
-    /DRM connector:/ { c = $NF; sub(/^card[0-9]+-/, "", c); if (c == want) { print bus; exit } }')
+    /DRM connector:/ { c = $NF; sub(/^card[0-9]+-/, "", c); if (c == want) { print bus; exit } }') || true
   if [[ $bus =~ ^[0-9]+$ ]]; then
     mkdir -p "$STATE_DIR"
-    printf '%s\n' "$bus" >"$BUS_FILE"
+    printf '%s %s\n' "$bus" "$name" >"$BUS_FILE"
     printf '%s' "$bus"
   fi
 }
@@ -210,22 +491,27 @@ brightness_json() {
   printf '{"available":true,"value":%d,"max":%d,"bus":%d}\n' "$cur" "$max" "$bus"
 }
 
+unavailable() { jq -cn --arg code "$1" --arg reason "$2" '{available: false, code: $code, reason: $reason}'; }
+
 brightness() {
-  command -v ddcutil >/dev/null || { echo '{"available":false,"reason":"ddcutil is not installed"}'; return 0; }
+  command -v ddcutil >/dev/null || { unavailable no-ddcutil "ddcutil is not installed"; return 0; }
   local mon name bus
   mon=$(target)
-  [[ -n $mon ]] || { echo '{"available":false,"reason":"The HDR monitor is not connected"}'; return 0; }
+  [[ -n $mon ]] || { unavailable no-monitor "The monitor is not connected"; return 0; }
   name=$(jq -r '.name' <<<"$mon")
+  [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || { unavailable no-monitor "The monitor is not connected"; return 0; }
   bus=$(ddc_bus "$name")
-  [[ -n $bus ]] || { echo '{"available":false,"reason":"The monitor does not answer DDC/CI"}'; return 0; }
+  [[ -n $bus ]] || { unavailable no-ddc "The monitor does not answer DDC/CI"; return 0; }
 
   local now
   # A stale cached bus (the monitor moved ports): look it up once more.
   if ! now=$(brightness_json "$bus"); then
     rm -f "$BUS_FILE"
     bus=$(ddc_bus "$name")
-    [[ -n $bus ]] && now=$(brightness_json "$bus") ||
-      { echo '{"available":false,"reason":"The monitor does not answer DDC/CI"}'; return 0; }
+    if [[ -z $bus ]] || ! now=$(brightness_json "$bus"); then
+      unavailable no-ddc "The monitor does not answer DDC/CI"
+      return 0
+    fi
   fi
   [[ $# -eq 0 ]] && { printf '%s\n' "$now"; return 0; }
 
@@ -233,8 +519,8 @@ brightness() {
   cur=$(jq -r '.value' <<<"$now")
   max=$(jq -r '.max' <<<"$now")
   case $arg in
-    [+-][0-9]*) [[ $arg =~ ^[+-][0-9]{1,3}$ ]] || die "Invalid brightness step"; new=$((cur + arg)) ;;
-    *) [[ $arg =~ ^[0-9]{1,3}$ ]] || die "Invalid brightness"; new=$arg ;;
+    [+-]*) [[ $arg =~ ^[+-][0-9]{1,3}$ ]] || die "Invalid brightness step"; new=$((cur ${arg:0:1} 10#${arg:1})) ;;
+    *) [[ $arg =~ ^[0-9]{1,3}$ ]] || die "Invalid brightness"; new=$((10#$arg)) ;;
   esac
   ((new < 0)) && new=0
   ((new > max)) && new=$max
@@ -245,10 +531,24 @@ brightness() {
   printf '{"available":true,"value":%d,"max":%d,"bus":%d}\n' "$new" "$max" "$bus"
 }
 
+# --- Main -------------------------------------------------------------------
+
+usage="usage: hdrctl state | set KEY VALUE ... | toggle | apply | brightness [N|+N|-N] | status | setup | unsetup"
+
 cmd=${1:-state}
 shift || true
+
+case $cmd in
+  status) status_json; exit 0 ;;
+  setup) setup; exit 0 ;;
+  unsetup) unsetup; exit 0 ;;
+  -h | --help | help) echo "$usage"; exit 0 ;;
+esac
+
+migrate
 load
 seed_slots
+[[ $cmd == apply ]] || read_monitors
 
 case $cmd in
   state)
@@ -256,7 +556,11 @@ case $cmd in
     state
     ;;
   apply)
-    apply
+    case $(apply) in
+      ok) ;;
+      setup-needed) echo "Setup needed: run hdrctl setup" >&2; exit 3 ;;
+      *) die "Hyprland did not apply the settings; it may not have loaded the module yet" ;;
+    esac
     ;;
   brightness)
     autodetect
@@ -267,18 +571,28 @@ case $cmd in
     autodetect
     [[ -n ${S[output]} ]] || die "No HDR-capable monitor found"
     mon=$(target)
-    [[ -n $mon ]] || die "The HDR monitor is not connected"
     if [[ $cmd == toggle ]]; then
-      switch_hdr $((1 - S[enabled])) "$mon"
+      [[ -n $mon ]] || die "The monitor is not connected"
+      (($# == 0)) || die "usage: hdrctl toggle"
+      S[enabled]=$((1 - S[enabled]))
     else
       (($# > 0 && $# % 2 == 0)) || die "usage: hdrctl set KEY VALUE [KEY VALUE ...]"
       while (($#)); do
-        validate "$1" "$2" "$mon" || die "Invalid value for ${1:0:40}"
+        # Picking another monitor is the one change that works while the
+        # saved one is gone.
+        if [[ $1 != output && -z $mon ]]; then die "The monitor is not connected"; fi
+        validate "$1" "$2" "${mon:-null}" || die "Invalid value for ${1:0:40}"
         case $1 in
-          enabled) switch_hdr "$2" "$mon" ;;
+          output)
+            if [[ $2 != "${S[output]}" ]]; then
+              # The remembered modes belonged to the other monitor.
+              S[output]=$2
+              S[mode]="" S[mode_auto]=0 S[mode_sdr]="" S[mode_hdr]=""
+            fi
+            mon=$(target)
+            ;;
           mode)
             S[mode]=$2
-            S[mode_auto]=0
             S[$(slot)]=$2
             ;;
           *) S[$1]=$2 ;;
@@ -286,12 +600,11 @@ case $cmd in
         shift 2
       done
     fi
-    fit_mode "$mon"
+    [[ -n $mon ]] && fit_mode "$mon"
     save
-    apply
-    state
+    state "$(apply)"
     ;;
   *)
-    die "usage: hdrctl state | set KEY VALUE ... | toggle | apply | brightness [N|+N|-N]"
+    die "$usage"
     ;;
 esac
