@@ -1,0 +1,621 @@
+# hdrctl: state, settings, remembered modes, migration, apply, brightness.
+# Sourced by run.sh; setup and unsetup are in setup_test.sh.
+
+TWO_HDR="$FIXTURES/hyprctl-monitors-two-hdr.json"
+NO_HDR="$FIXTURES/hyprctl-monitors-no-hdr.json"
+M144="3840x2160@144.00"
+M120="3840x2160@119.91"
+M98="3840x2160@97.98"
+M60="3840x2160@60.00"
+
+# Load and apply blocks in place, so apply reaches hyprctl eval.
+set_up_hypr() {
+  make_hypr
+  run setup
+  [[ $RC == 0 ]] || fail "setup for the test" "$ERR"
+  : >"$STUB_LOG"
+}
+
+# --- state ---------------------------------------------------------------------
+
+section "hdrctl state"
+
+test_state_default_fixture() {
+  run state
+  rc_is "state" 0
+  jqeq "picks the HDR monitor" '.output' "\"$GIGA\""
+  jqeq "monitor" '.monitor | [.name, .hdrCapable, .width, .height, .refreshRate, .format, .preset]' \
+    '["DP-2",true,3840,2160,119.91,"XRGB8888","srgb"]'
+  jqeq "defaults" '[.enabled, .autoHdr, .sdrBrightness, .sdrSaturation, .mode, .modeAuto, .modeSdr, .modeHdr, .hdrMaxRefresh]' \
+    '[false,false,1,1,"",false,"","",0]'
+  jqeq "monitors list" '.monitors' "[{\"name\":\"DP-2\",\"description\":\"$GIGA\",\"selected\":true}]"
+  jqeq "rates at the current resolution, fastest first, one per rate" '[.rates[].mode]' \
+    '["3840x2160@144.00","3840x2160@119.91","3840x2160@119.88","3840x2160@97.98","3840x2160@60.00","3840x2160@59.94","3840x2160@50.00","3840x2160@29.97","3840x2160@25.00","3840x2160@23.98"]'
+  jqeq "no applied key without a change" 'has("applied")' false
+  jqeq "setup reported" '.setup | [.installed, .luaConfig, .monitorsLuaExists, .canSetup, .reason]' \
+    '[false,false,false,false,"no-lua-config"]'
+  eq "only the monitor list was asked for" "hyprctl monitors all -j" "$(<"$STUB_LOG")"
+  ok "state writes no state dir" test ! -e "$XDG_STATE_HOME"
+  ok "state writes no config" test ! -e "$XDG_CONFIG_HOME"
+}
+t "state on the default fixture" test_state_default_fixture
+
+test_state_two_hdr() {
+  export STUB_MONITORS="$TWO_HDR"
+  run state
+  rc_is "state" 0
+  jqeq "first HDR monitor picked" '.monitor.name' '"DP-2"'
+  jqeq "both listed, first selected" '[.monitors[] | [.name, .selected]]' '[["DP-2",true],["HDMI-A-1",false]]'
+  run set output "$EXAMPLE"
+  rc_is "set output" 0
+  jqeq "second monitor chosen" '[.output, .monitor.name, .monitor.width]' "[\"$EXAMPLE\",\"HDMI-A-1\",2560]"
+  jqeq "its rates" '[.rates[].rate]' '[165,144,60]'
+  jqeq "selection follows" '[.monitors[] | .selected]' '[false,true]'
+}
+t "state and output choice on the two-HDR fixture" test_state_two_hdr
+
+test_state_no_hdr() {
+  export STUB_MONITORS="$NO_HDR"
+  run state
+  rc_is "state" 0
+  jqeq "nothing to control" '[.output, .monitor, .monitors, .rates]' '["",null,[],[]]'
+  run set enabled 1
+  rc_is "set with no HDR monitor" 1
+  contains "says why" "No HDR-capable monitor" "$ERR"
+  run toggle
+  rc_is "toggle with no HDR monitor" 1
+  ok "nothing written" test ! -e "$XDG_STATE_HOME"
+}
+t "state on the no-HDR fixture" test_state_no_hdr
+
+test_state_no_hyprland() {
+  export STUB_MONITORS="$SANDBOX/missing.json"
+  run state
+  rc_is "state without Hyprland" 0
+  jqeq "empty" '[.monitor, .monitors, .rates]' '[null,[],[]]'
+  printf 'not json' >"$SANDBOX/bad.json"
+  export STUB_MONITORS="$SANDBOX/bad.json"
+  run state
+  rc_is "state with garbage from hyprctl" 0
+  jqeq "empty" '.monitors' '[]'
+}
+t "state when hyprctl fails or prints garbage" test_state_no_hyprland
+
+test_state_saved_missing() {
+  write_settings "output=Gone Monitor 123" enabled=1
+  run state
+  rc_is "state" 0
+  jqeq "saved output kept, monitor null, HDR monitors still listed" '[.output, .monitor, (.monitors | length), .monitors[0].selected]' \
+    '["Gone Monitor 123",null,1,false]'
+  run set mode "$M144"
+  rc_is "set mode for a missing monitor" 1
+  contains "says why" "not connected" "$ERR"
+  run toggle
+  rc_is "toggle for a missing monitor" 1
+  run set output "$GIGA"
+  rc_is "picking a connected one works" 0
+  jqeq "now controlled" '.monitor.name' '"DP-2"'
+}
+t "a saved monitor that is not connected" test_state_saved_missing
+
+test_state_corrupt_settings() {
+  write_settings 'enabled=yes' 'auto_hdr=2' 'sdrbrightness=abc' 'sdrsaturation=9' 'mode=garbage' \
+    'hdr_max_refresh=-5' 'mode_auto=x' 'mode_sdr=1x1' 'mode_hdr=$(id)' 'junk line' '=x' 'Output=y'
+  run state
+  rc_is "state" 0
+  jqeq "every bad value back to its default" '[.enabled, .autoHdr, .sdrBrightness, .sdrSaturation, .mode, .hdrMaxRefresh, .modeAuto, .modeSdr, .modeHdr]' \
+    '[false,false,1,1,"",0,false,"",""]'
+  printf 'output=%s\001x\n' "$GIGA" >"$(settings_file)"
+  run state
+  jqeq "a control character in output drops it" '.output' "\"$GIGA\""
+}
+t "state with a hand-mangled settings file" test_state_corrupt_settings
+
+# --- validation ------------------------------------------------------------------
+
+section "hdrctl set: validation"
+
+# Values that must never be accepted for any key.
+HOSTILE=(
+  '1; rm -rf /' '$(id)' '`id`' $'1\n' $'1.0\nenabled=1' $'1\r' '1 ' ' 1' ''"'"'' '"' '\'
+  '"]] os.execute("id") --[[' "') os.execute('id') --" '1\0560' '0x1' '1e0' '-1' '+1' 'nan' 'inf'
+  "$(printf 'x%.0s' {1..5000})" "$(printf '9%.0s' {1..300})" '１' '1.0.0' '../../etc/passwd'
+)
+
+# expect_rejected KEY VALUE...: each value fails with exit 1, writes nothing,
+# and never reaches hyprctl eval.
+expect_rejected() {
+  local key="$1" v before after; shift
+  for v in "$@"; do
+    before=$(snapshot)
+    : >"$STUB_LOG"
+    run set "$key" "$v"
+    after=$(snapshot)
+    [[ $RC == 1 ]] || fail "set $key $(printf '%q' "${v:0:60}") is rejected (exit $RC)" "${OUT:0:200}"
+    [[ $before == "$after" ]] || fail "set $key $(printf '%q' "${v:0:60}") writes nothing"
+    ! grep -q eval "$STUB_LOG" || fail "set $key $(printf '%q' "${v:0:60}") reaches hyprctl eval"
+  done
+  run state
+  [[ $RC == 0 ]] || fail "state still works after the rejected $key values" "$ERR"
+}
+
+# expect_accepted KEY VALUE [STATE-FILTER EXPECTED]
+expect_accepted() {
+  run set "$1" "$2"
+  [[ $RC == 0 ]] || { fail "set $1 $(printf '%q' "$2") is accepted (exit $RC)" "$ERR"; return; }
+  eq "set $1 $(printf '%q' "$2") is saved" "$2" "$(setting "$1")"
+  [[ -z ${3:-} ]] || jqeq "set $1 $2: state" "$3" "$4"
+}
+
+test_validate_flags() {
+  local k
+  for k in enabled auto_hdr; do
+    expect_accepted "$k" 1
+    expect_accepted "$k" 0
+    expect_rejected "$k" 2 01 true yes on "0 " -0 "${HOSTILE[@]}"
+  done
+}
+t "enabled and auto_hdr: 0 or 1 only" test_validate_flags
+
+test_validate_sdr() {
+  expect_accepted sdrbrightness 0.5 .sdrBrightness 0.5
+  expect_accepted sdrbrightness 2.0 .sdrBrightness 2
+  expect_accepted sdrbrightness 1.35 .sdrBrightness 1.35
+  expect_accepted sdrbrightness 2
+  expect_rejected sdrbrightness 0.49 2.01 2.5 0 . 1. .5 1,5 1.5x "${HOSTILE[@]}"
+  expect_accepted sdrsaturation 0.5 .sdrSaturation 0.5
+  expect_accepted sdrsaturation 1.5 .sdrSaturation 1.5
+  expect_rejected sdrsaturation 0.4 1.51 2.0 "${HOSTILE[@]}"
+}
+t "sdrbrightness 0.5-2.0 and sdrsaturation 0.5-1.5" test_validate_sdr
+
+test_validate_mode() {
+  expect_accepted mode "$M144" .mode "\"$M144\""
+  expect_accepted mode "2560x1440@120.00" .mode '"2560x1440@120.00"'
+  expect_accepted mode "" .mode '""'
+  expect_rejected mode "3840x2160@144" "3840x2160@144.00Hz" "3840x2160@75.00" "1x1@60" \
+    "3840x2160" "@144.00" "3840x2160@144.00 " "preferred" "highrr" "${HOSTILE[@]}"
+}
+t "mode: one of the monitor's modes, or empty" test_validate_mode
+
+test_validate_limit() {
+  expect_accepted hdr_max_refresh 98 .hdrMaxRefresh 98
+  expect_accepted hdr_max_refresh 24
+  expect_accepted hdr_max_refresh 1000
+  expect_accepted hdr_max_refresh 97.98 .hdrMaxRefresh 97.98
+  expect_accepted hdr_max_refresh 0 .hdrMaxRefresh 0
+  expect_rejected hdr_max_refresh 23 23.99 1001 10000 0.5 98.1234 98. .98 "${HOSTILE[@]}"
+}
+t "hdr_max_refresh: 0 or 24-1000" test_validate_limit
+
+test_validate_output() {
+  export STUB_MONITORS="$TWO_HDR"
+  expect_accepted output "$EXAMPLE" .monitor.name '"HDMI-A-1"'
+  expect_accepted output "$GIGA" .monitor.name '"DP-2"'
+  expect_rejected output "GIGA-BYTE" "${GIGA} " "${GIGA}"$'\n' "Plain Co SDR24 0002" "DP-2" "desc:$GIGA" "${HOSTILE[@]}"
+  # An SDR monitor is never a valid choice.
+  export STUB_MONITORS="$NO_HDR"
+  expect_rejected output "Plain Co SDR24 0002"
+}
+t "output: the full description of a connected HDR monitor" test_validate_output
+
+test_validate_keys() {
+  expect_rejected mode_sdr "$M144"
+  expect_rejected mode_hdr "$M144"
+  expect_rejected mode_auto 1
+  expect_rejected foo 1
+  expect_rejected 'S[enabled]' 1
+  expect_rejected 'enabled=1' 1
+  expect_rejected '' 1
+  expect_rejected $'enabled\n' 1
+  local before; before=$(snapshot)
+  run set enabled
+  rc_is "odd number of arguments" 1
+  run set
+  rc_is "no arguments" 1
+  run set enabled 1 sdrbrightness 9
+  rc_is "one bad pair in many" 1
+  eq "nothing from the good pair is saved" "$before" "$(snapshot)"
+  run bogus
+  rc_is "unknown command" 1
+  run toggle extra
+  rc_is "toggle with an argument" 1
+  run brightness 1 2
+  rc_is "brightness with two arguments" 1
+  eq "still nothing written" "$before" "$(snapshot)"
+}
+t "internal and unknown keys, argument counts" test_validate_keys
+
+test_set_many() {
+  run set enabled 1 sdrbrightness 1.4 sdrsaturation 1.1 auto_hdr 1
+  rc_is "several pairs at once" 0
+  jqeq "all applied" '[.enabled, .sdrBrightness, .sdrSaturation, .autoHdr, .applied]' '[true,1.4,1.1,true,"setup-needed"]'
+  eq "file keeps its key order" "output enabled auto_hdr sdrbrightness sdrsaturation mode hdr_max_refresh mode_auto mode_sdr mode_hdr" \
+    "$(cut -d= -f1 "$(settings_file)" | tr '\n' ' ' | sed 's/ $//')"
+  eq "no temp files left" "settings" "$(ls -A "$XDG_STATE_HOME/omarchy-monitor-control")"
+}
+t "set several keys at once" test_set_many
+
+# --- remembered modes --------------------------------------------------------------
+
+section "hdrctl: refresh rate remembered for SDR and HDR"
+
+test_modes_remembered() {
+  run set mode "$M144"
+  jqeq "SDR pick" '[.enabled, .mode, .modeSdr, .modeHdr]' "[false,\"$M144\",\"$M144\",\"\"]"
+  run toggle
+  rc_is "toggle on" 0
+  jqeq "HDR has no pick yet: config's mode" '[.enabled, .mode, .modeSdr, .modeHdr]' "[true,\"\",\"$M144\",\"\"]"
+  run set mode "$M98"
+  jqeq "HDR pick" '[.mode, .modeSdr, .modeHdr]' "[\"$M98\",\"$M144\",\"$M98\"]"
+  run toggle
+  jqeq "back to SDR brings its pick back" '[.enabled, .mode]' "[false,\"$M144\"]"
+  run toggle
+  jqeq "and to HDR brings that one" '[.enabled, .mode]' "[true,\"$M98\"]"
+  run set enabled 0
+  jqeq "set enabled 0 restores too" '.mode' "\"$M144\""
+  run set enabled 1
+  jqeq "set enabled 1 restores too" '.mode' "\"$M98\""
+  run set mode ""
+  jqeq "Auto in HDR forgets the HDR pick only" '[.mode, .modeSdr, .modeHdr]' "[\"\",\"$M144\",\"\"]"
+  run set enabled 0
+  jqeq "SDR pick survives" '.mode' "\"$M144\""
+  run set enabled 0
+  jqeq "setting the same state changes nothing" '[.enabled, .mode]' "[false,\"$M144\"]"
+}
+t "SDR and HDR picks restored across toggle and set enabled" test_modes_remembered
+
+test_modes_seeded_from_old_settings() {
+  # Settings from before modes were remembered: no mode_sdr / mode_hdr.
+  write_settings "output=$GIGA" enabled=0 "mode=$M144"
+  run set sdrbrightness 1.2
+  jqeq "the mode in use becomes the SDR pick" '[.mode, .modeSdr, .modeHdr]' "[\"$M144\",\"$M144\",\"\"]"
+  write_settings "output=$GIGA" enabled=1 "mode=$M98"
+  run toggle
+  jqeq "in HDR it becomes the HDR pick" '[.enabled, .mode, .modeSdr, .modeHdr]' "[false,\"\",\"\",\"$M98\"]"
+  write_settings "output=$GIGA" enabled=1 "mode=$M98" mode_auto=1 hdr_max_refresh=98
+  run toggle
+  jqeq "a pinned mode is not taken as a pick" '[.enabled, .mode, .modeHdr]' '[false,"",""]'
+}
+t "settings from before modes were remembered get seeded" test_modes_seeded_from_old_settings
+
+test_limit_pins() {
+  run set mode "$M144" hdr_max_refresh 98
+  jqeq "no pin in SDR" '[.mode, .modeAuto, .hdrMaxRefresh]' "[\"$M144\",false,98]"
+  run toggle
+  jqeq "HDR pins the fastest mode at or below the limit" '[.enabled, .mode, .modeAuto, .modeSdr, .modeHdr]' \
+    "[true,\"$M98\",true,\"$M144\",\"\"]"
+  run toggle
+  jqeq "SDR lets the pin go" '[.mode, .modeAuto]' "[\"$M144\",false]"
+  run set enabled 1 mode "$M144"
+  jqeq "an HDR pick over the limit is pinned but remembered" '[.mode, .modeAuto, .modeHdr]' "[\"$M98\",true,\"$M144\"]"
+  run set mode "$M60"
+  jqeq "an HDR pick under the limit runs as is" '[.mode, .modeAuto, .modeHdr]' "[\"$M60\",false,\"$M60\"]"
+  run set mode "$M144"
+  run set hdr_max_refresh 0
+  jqeq "removing the limit restores the HDR pick" '[.mode, .modeAuto]' "[\"$M144\",false]"
+  run set hdr_max_refresh 120
+  jqeq "limit 120 pins 119.91" '[.mode, .modeAuto]' "[\"$M120\",true]"
+}
+t "10-bit refresh limit pins and restores" test_limit_pins
+
+test_limit_config_mode() {
+  # No pick: the config's mode runs (119.91 in the fixture).
+  run set hdr_max_refresh 144
+  run toggle
+  jqeq "the running rate is under the limit: no pin" '[.mode, .modeAuto]' '["",false]'
+  run set hdr_max_refresh 98
+  jqeq "over it: pinned" '[.mode, .modeAuto]' "[\"$M98\",true]"
+  run set hdr_max_refresh 60
+  jqeq "a pinned mode is re-pinned under a lower limit" '[.mode, .modeAuto]' "[\"$M60\",true]"
+  run set enabled 0
+  jqeq "SDR: config's mode again" '[.mode, .modeAuto]' '["",false]'
+}
+t "10-bit limit with the config's mode" test_limit_config_mode
+
+test_limit_auto_hdr() {
+  run set mode "$M144" hdr_max_refresh 98 auto_hdr 1
+  jqeq "Auto HDR in SDR is 10-bit too: pinned" '[.enabled, .mode, .modeAuto, .modeSdr]' "[false,\"$M98\",true,\"$M144\"]"
+  run set auto_hdr 0
+  jqeq "Auto HDR off: the SDR pick back" '[.mode, .modeAuto]' "[\"$M144\",false]"
+}
+t "10-bit limit under Auto HDR" test_limit_auto_hdr
+
+test_limit_no_mode_fits() {
+  jq '.[0].availableModes = ["3840x2160@144.00Hz","3840x2160@120.00Hz","1920x1080@60.00Hz"] | .[0].refreshRate = 144' \
+    "$FIXTURES/hyprctl-monitors-all.json" >"$SANDBOX/fast.json"
+  export STUB_MONITORS="$SANDBOX/fast.json"
+  run set enabled 1
+  local before; before=$(snapshot)
+  run set hdr_max_refresh 60
+  rc_is "no mode fits under the limit" 1
+  contains "says why" "No mode at or below" "$ERR"
+  eq "nothing saved" "$before" "$(snapshot)"
+}
+t "10-bit limit with no mode under it" test_limit_no_mode_fits
+
+test_output_change_clears_modes() {
+  export STUB_MONITORS="$TWO_HDR"
+  run set mode "$M144" hdr_max_refresh 98
+  run toggle
+  run set mode "$M60"
+  jqeq "modes remembered" '[.modeSdr, .modeHdr]' "[\"$M144\",\"$M60\"]"
+  run set output "$GIGA"
+  jqeq "picking the same monitor keeps them" '[.mode, .modeSdr, .modeHdr]' "[\"$M60\",\"$M144\",\"$M60\"]"
+  run set output "$EXAMPLE"
+  rc_is "switch monitor" 0
+  jqeq "another monitor clears them (HDR on with a limit: pinned on the new one)" '[.monitor.name, .mode, .modeAuto, .modeSdr, .modeHdr]' '["HDMI-A-1","2560x1440@60.00",true,"",""]'
+  run set mode "2560x1440@165.00"
+  jqeq "HDR still on, limit pins on the new monitor" '[.enabled, .mode, .modeAuto, .modeHdr]' \
+    '[true,"2560x1440@60.00",true,"2560x1440@165.00"]'
+  run set mode "$M144"
+  rc_is "a mode of the old monitor is rejected" 1
+}
+t "changing output clears remembered modes" test_output_change_clears_modes
+
+# --- migration ------------------------------------------------------------------
+
+section "hdrctl: migration from sugan-hdr"
+
+old_settings() {
+  mkdir -p "$XDG_STATE_HOME/sugan-hdr"
+  printf '%s\n' "output=$GIGA" enabled=1 sdrbrightness=1.4 sdrsaturation=1.2 "mode=$M98" >"$XDG_STATE_HOME/sugan-hdr/settings"
+  cp -p "$XDG_STATE_HOME/sugan-hdr/settings" "$SANDBOX/old.orig"
+}
+
+test_migration_read_only() {
+  old_settings
+  run state
+  rc_is "state" 0
+  jqeq "state reads the old file" '[.enabled, .sdrBrightness, .sdrSaturation, .mode, .modeHdr]' "[true,1.4,1.2,\"$M98\",\"$M98\"]"
+  run brightness
+  rc_is "brightness" 0
+  run status
+  rc_is "status" 0
+  run apply
+  rc_is "apply (not set up)" 3
+  run unsetup
+  rc_is "unsetup (nothing to do)" 0
+  ok "no new state dir from read-only commands" test ! -e "$XDG_STATE_HOME/omarchy-monitor-control"
+  same_file "old file untouched" "$SANDBOX/old.orig" "$XDG_STATE_HOME/sugan-hdr/settings"
+}
+t "read-only commands read the old settings and create nothing" test_migration_read_only
+
+test_migration_on_set() {
+  old_settings
+  run set sdrsaturation 1.3
+  rc_is "set" 0
+  jqeq "old values carried over" '[.enabled, .sdrBrightness, .sdrSaturation, .mode]' "[true,1.4,1.3,\"$M98\"]"
+  ok "new file written" test -f "$(settings_file)"
+  same_file "old file kept, unchanged" "$SANDBOX/old.orig" "$XDG_STATE_HOME/sugan-hdr/settings"
+  # Copied once: a later change to the old file is not picked up again.
+  printf '%s\n' "output=$GIGA" enabled=0 sdrbrightness=0.7 >"$XDG_STATE_HOME/sugan-hdr/settings"
+  run set auto_hdr 1
+  jqeq "new file wins" '[.enabled, .sdrBrightness, .sdrSaturation, .autoHdr]' '[true,1.4,1.3,true]'
+  ok "old file still there" test -f "$XDG_STATE_HOME/sugan-hdr/settings"
+}
+t "set copies the old settings once and keeps the old file" test_migration_on_set
+
+test_migration_on_toggle_and_setup() {
+  old_settings
+  run toggle
+  rc_is "toggle" 0
+  jqeq "toggled from the old state" '.enabled' false
+  same_file "old file unchanged" "$SANDBOX/old.orig" "$XDG_STATE_HOME/sugan-hdr/settings"
+  rm -rf "$XDG_STATE_HOME/omarchy-monitor-control"
+  make_hypr
+  run setup
+  rc_is "setup" 0
+  ok "setup migrates too" test -f "$(settings_file)"
+  same_file "setup's copy is the old file" "$SANDBOX/old.orig" "$(settings_file)"
+}
+t "toggle and setup migrate too" test_migration_on_toggle_and_setup
+
+test_migration_existing_new() {
+  old_settings
+  write_settings "output=$GIGA" enabled=0 sdrbrightness=0.8
+  run set auto_hdr 0
+  jqeq "an existing new file is never overwritten" '[.enabled, .sdrBrightness]' '[false,0.8]'
+}
+t "migration leaves an existing new file alone" test_migration_existing_new
+
+# --- apply -----------------------------------------------------------------
+
+section "hdrctl apply"
+
+test_apply_not_set_up() {
+  run apply
+  rc_is "apply without setup" 3
+  contains "says setup is needed" "Setup needed" "$ERR"
+  eq "no hyprctl call at all" "" "$(<"$STUB_LOG")"
+  run set enabled 1
+  rc_is "set without setup still saves" 0
+  jqeq "reports setup-needed" '.applied' '"setup-needed"'
+  ok "no eval" not_grep eval "$STUB_LOG"
+}
+not_grep() { ! grep -q "$@"; }
+t "apply before setup: exit 3, no eval" test_apply_not_set_up
+
+test_apply_fixed_eval() {
+  set_up_hypr
+  run apply
+  rc_is "apply" 0
+  eq "exactly the fixed eval" "$EVAL_LINE" "$(<"$STUB_LOG")"
+  : >"$STUB_LOG"
+  run set sdrbrightness 1.5 output "$GIGA"
+  jqeq "set applies" '.applied' '"ok"'
+  eq "one fixed eval per set" 1 "$(count_lines "hyprctl eval" "$STUB_LOG")"
+  run toggle
+  jqeq "toggle applies" '.applied' '"ok"'
+}
+t "apply only runs the fixed hyprctl eval" test_apply_fixed_eval
+
+test_apply_eval_errors() {
+  set_up_hypr
+  export STUB_EVAL_OUTPUT='error: [string "eval"]:1: monitor-control is not loaded'
+  run apply
+  rc_is "module not loaded in Hyprland" 1
+  contains "says Hyprland did not apply" "did not apply" "$ERR"
+  run set enabled 1
+  rc_is "set still saves" 0
+  jqeq "reports failed" '.applied' '"failed"'
+  eq "saved anyway" 1 "$(setting enabled)"
+  export STUB_EVAL_OUTPUT="" STUB_EVAL_EXIT=1
+  run apply
+  rc_is "hyprctl eval exits non-zero" 1
+}
+t "apply when Hyprland reports an error" test_apply_eval_errors
+
+# --- brightness -------------------------------------------------------------
+
+section "hdrctl brightness"
+
+BUS_CACHE_REL="omarchy-monitor-control/ddc-bus"
+
+test_brightness_read() {
+  run brightness
+  rc_is "read" 0
+  eq "level" '{"available":true,"value":35,"max":100,"bus":5}' "$OUT"
+  eq "bus cached" "5 DP-2" "$(<"$XDG_RUNTIME_DIR/$BUS_CACHE_REL")"
+  export STUB_DDC_VALUE=70
+  : >"$STUB_LOG"
+  run brightness
+  jqeq "reads again" '.value' 70
+  eq "cached bus: no detect" "ddcutil --bus 5 getvcp 10 --terse" "$(grep ddcutil "$STUB_LOG")"
+  ok "reading brightness writes no state dir" test ! -e "$XDG_STATE_HOME"
+}
+t "brightness read and bus cache" test_brightness_read
+
+test_brightness_set() {
+  local args expect
+  while read -r args expect; do
+    : >"$STUB_LOG"
+    run brightness "$args"
+    rc_is "brightness $args" 0
+    jqeq "brightness $args" '.value' "$expect"
+    if [[ $expect == 35 ]]; then
+      ok "brightness $args: no write when unchanged" not_grep setvcp "$STUB_LOG"
+    else
+      eq "brightness $args: one setvcp" "ddcutil --bus 5 setvcp 10 $expect" "$(grep setvcp "$STUB_LOG")"
+    fi
+  done <<'EOF'
+50 50
+0 0
+100 100
+150 100
+999 100
+08 8
++10 45
+-10 25
++08 43
++100 100
+-100 0
+-999 0
+35 35
++0 35
+EOF
+}
+ALLOW_SETVCP=1 t "brightness set, step and clamp" test_brightness_set
+
+test_brightness_invalid() {
+  local v
+  for v in abc 1000 +1000 5.5 - + "" " 5" "5 " '$(id)' '1;id' $'5\n6' 0x10 -0x1 "++5"; do
+    : >"$STUB_LOG"
+    run brightness "$v"
+    [[ $RC == 1 ]] || fail "brightness $(printf '%q' "$v") is rejected (exit $RC)" "$OUT"
+    ! grep -q setvcp "$STUB_LOG" || fail "brightness $(printf '%q' "$v") wrote"
+  done
+}
+t "brightness rejects bad values" test_brightness_invalid
+
+test_brightness_refused() {
+  export STUB_DDC_SET_EXIT=1
+  run brightness 60
+  rc_is "monitor refuses" 1
+  contains "says why" "refused" "$ERR"
+}
+ALLOW_SETVCP=1 t "brightness refused by the monitor" test_brightness_refused
+
+test_brightness_no_ddcutil() {
+  # A PATH with the tools hdrctl uses and the hyprctl stub, but no ddcutil.
+  local bin="$SANDBOX/bin" tool
+  mkdir "$bin"
+  for tool in bash env dirname jq awk mkdir cp mktemp mv readlink grep date chmod cat rm sed; do
+    ln -s "$(command -v "$tool")" "$bin/$tool"
+  done
+  ln -s "$STUBS/hyprctl" "$bin/hyprctl"
+  PATH="$bin" run brightness
+  rc_is "brightness without ddcutil" 0
+  eq "says so" '{"available":false,"code":"no-ddcutil","reason":"ddcutil is not installed"}' "$OUT"
+  PATH="$bin" run brightness 50
+  eq "setting says so too" no-ddcutil "$(jq -r .code <<<"$OUT")"
+  PATH="$bin" run status
+  jqeq "status reports no ddcutil" .ddcutil false
+}
+t "brightness without ddcutil" test_brightness_no_ddcutil
+
+test_brightness_no_ddc() {
+  : >"$SANDBOX/empty"
+  export STUB_DDC_DETECT="$SANDBOX/empty"
+  run brightness
+  rc_is "no DDC monitor" 0
+  jqeq "no-ddc" .code '"no-ddc"'
+  ok "nothing cached" test ! -e "$XDG_RUNTIME_DIR/$BUS_CACHE_REL"
+  sed 's/card1-DP-2/card1-HDMI-A-1/' "$FIXTURES/ddcutil-detect.txt" >"$SANDBOX/other"
+  export STUB_DDC_DETECT="$SANDBOX/other"
+  run brightness 50
+  jqeq "only another connector answers: no-ddc" .code '"no-ddc"'
+  unset STUB_DDC_DETECT
+  export STUB_DDC_GET_EXIT=1
+  run brightness
+  jqeq "detected but getvcp fails: no-ddc" .code '"no-ddc"'
+}
+t "brightness with no DDC/CI" test_brightness_no_ddc
+
+test_brightness_no_monitor() {
+  export STUB_MONITORS="$NO_HDR"
+  run brightness
+  rc_is "no controlled monitor" 0
+  jqeq "no-monitor" .code '"no-monitor"'
+}
+t "brightness with no controlled monitor" test_brightness_no_monitor
+
+test_brightness_stale_cache() {
+  mkdir -p "$XDG_RUNTIME_DIR/omarchy-monitor-control"
+  echo "9 DP-2" >"$XDG_RUNTIME_DIR/$BUS_CACHE_REL"
+  export STUB_DDC_BAD_BUS=9
+  run brightness
+  rc_is "stale bus" 0
+  jqeq "found again on the right bus" '[.available, .bus, .value]' '[true,5,35]'
+  eq "cache rewritten" "5 DP-2" "$(<"$XDG_RUNTIME_DIR/$BUS_CACHE_REL")"
+  eq "detected once" 1 "$(count_lines "detect" "$STUB_LOG")"
+  echo "5 HDMI-A-1" >"$XDG_RUNTIME_DIR/$BUS_CACHE_REL"
+  : >"$STUB_LOG"
+  run brightness
+  eq "a cache for another connector is not used" 1 "$(count_lines "detect" "$STUB_LOG")"
+  eq "and is replaced" "5 DP-2" "$(<"$XDG_RUNTIME_DIR/$BUS_CACHE_REL")"
+  printf 'x; rm -rf / DP-2\n' >"$XDG_RUNTIME_DIR/$BUS_CACHE_REL"
+  : >"$STUB_LOG"
+  run brightness
+  jqeq "a garbage cache is ignored" .bus 5
+  eq "and looked up again" 1 "$(count_lines "detect" "$STUB_LOG")"
+}
+t "brightness with a stale bus cache" test_brightness_stale_cache
+
+# --- the sandbox itself --------------------------------------------------------
+
+section "test sandbox"
+
+test_guard_refuses() {
+  ( HOME=/tmp/not-the-sandbox; safe_env ) 2>/dev/null && fail "safe_env refuses a HOME outside the sandbox"
+  ( XDG_STATE_HOME=/var/tmp; safe_env ) 2>/dev/null && fail "safe_env refuses XDG_STATE_HOME outside"
+  ( XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR/../../.."; safe_env ) 2>/dev/null && fail "safe_env refuses a path climbing out with .."
+  ( PATH=/usr/bin:/bin; safe_env ) 2>/dev/null && fail "safe_env refuses the real hyprctl"
+  local bin="$SANDBOX/fake"
+  mkdir -p "$bin"
+  ln -s "$STUBS/hyprctl" "$bin/hyprctl"
+  printf '#!/bin/sh\nexit 0\n' >"$bin/ddcutil"; chmod +x "$bin/ddcutil"
+  ( PATH="$bin:$PATH"; safe_env ) 2>/dev/null && fail "safe_env refuses a ddcutil that is not the stub"
+  ( safe_env ) || fail "safe_env accepts the sandbox"
+}
+t "hdrctl only runs inside the sandbox with the stubs" test_guard_refuses
