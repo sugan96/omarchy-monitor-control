@@ -7,7 +7,7 @@ QML_FILES=("$REPO"/*.qml)
 # Omarchy components the plugin hands text or tooltipText to. Each must
 # render it as plain text; checked against the installed shell when it is
 # there.
-OMARCHY_TEXT_SINKS=(WidgetButton Button)
+OMARCHY_TEXT_SINKS=(WidgetButton Button PanelSectionHeader PanelToolTip PopupMenuRow)
 OMARCHY_UI="${OMARCHY_PATH:-/usr/share/omarchy}/shell/Ui"
 
 test_qml_plaintext() {
