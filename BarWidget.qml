@@ -59,9 +59,9 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    // Icon only (md-monitor); brightness is in the tooltip and the card.
+    // Icon only (md-desktop-mac, so it differs from Omarchy's own display icon); brightness is in the tooltip and the card.
     // While HDR is on, "HDR" is written inside the screen (hdrBadge below).
-    text: "\u{F0379}"
+    text: "\u{F01C4}"
     tooltipText: (!hdr.monitor ? strings.t("tooltip.none")
       : (hdr.hdrOn ? strings.t("tooltip.on") : strings.t("tooltip.off")).arg(hdr.monitor.name))
         + (hdr.loaded && !hdr.setupInstalled ? "\n" + strings.t("tooltip.setup") : "")
