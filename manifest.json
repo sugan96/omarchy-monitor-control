@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "sugan.hdr",
+  "name": "Monitor Control",
+  "version": "0.2.0",
+  "author": "sugan",
+  "description": "Monitor brightness, HDR, SDR tuning and refresh rate from the bar",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Monitor Control",
+    "description": "Monitor brightness, HDR and refresh rate",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
