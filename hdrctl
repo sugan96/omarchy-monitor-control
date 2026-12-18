@@ -27,6 +27,11 @@
 
 set -euo pipefail
 
+# The patterns below are ASCII. In a UTF-8 locale bash's [0-9] and [a-z] match
+# by collation, so "１" (a fullwidth one) passes as a digit; jq then can't
+# parse the saved value and every later call fails.
+export LC_ALL=C
+
 PLUGIN_DIR=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 MODULE="$PLUGIN_DIR/hypr/monitor-control.lua"
 
@@ -132,7 +137,12 @@ autodetect() {
 
 # --- Validation -------------------------------------------------------------
 
-num_between() { awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v ~ /^[0-9]+(\.[0-9]+)?$/ && v+0 >= lo && v+0 <= hi) }'; }
+# The shape is checked here, not in awk: awk -v expands backslash escapes, so
+# "1\0560" would reach it as "1.0" and be saved as typed.
+num_between() {
+  [[ $1 =~ ^[0-9]{1,6}(\.[0-9]{1,6})?$ ]] || return 1
+  awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v+0 >= lo && v+0 <= hi) }'
+}
 
 # 0 (no limit) or a rate from 24 to 1000 Hz, at most 3 decimals.
 valid_limit() {
