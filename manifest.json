@@ -5,13 +5,20 @@
   "version": "0.4.0",
   "author": "sugan",
   "description": "Omarchy's display settings, plus an HDR switch and SDR tuning for HDR monitors",
-  "kinds": ["bar-widget"],
-  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
   "barWidget": {
     "displayName": "Monitor Control",
     "description": "Brightness, scale, resolution, refresh rate, layout and HDR",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.monitor"
   }
 }
