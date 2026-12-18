@@ -3,12 +3,12 @@ import Quickshell
 import Quickshell.Io
 
 // Talks to ./hdrctl, which owns the settings file and asks Hyprland to apply
-// it (see ~/.config/hypr/hdr.lua). Every call returns the full state as JSON,
+// it (see hypr/monitor-control.lua). Every call returns the full state as JSON,
 // so the widget only ever shows what hdrctl reports. Arguments are passed as
 // an argv array, never through a shell.
 //
 // New features: add a key to hdrctl (KEYS, DEFAULTS, validate, state) and to
-// hdr.lua's add_hdr(), then a control that calls set(key, value).
+// monitor-control.lua's add_hdr(), then a control that calls set(key, value).
 Item {
   id: root
 
@@ -22,7 +22,7 @@ Item {
   readonly property bool hdrOn: ready && info.enabled
   readonly property bool autoHdr: ready && info.autoHdr
   readonly property bool tenBit: hdrOn || autoHdr
-  // Saved values: what HDR uses. hdr.lua keeps SDR at 1.0 for accurate color.
+  // Saved values: what HDR uses. monitor-control.lua keeps SDR at 1.0 for accurate color.
   readonly property real sdrBrightness: ready ? info.sdrBrightness : 1
   readonly property real sdrSaturation: ready ? info.sdrSaturation : 1
   // What Hyprland runs the monitor with right now.

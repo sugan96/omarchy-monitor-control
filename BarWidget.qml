@@ -4,11 +4,11 @@ import qs.Commons as Commons
 import qs.Ui
 
 // HDR switch for the bar. Left click opens the settings card, right click
-// switches HDR on or off. The work is done by HdrService (./hdrctl), which
-// writes the settings that ~/.config/hypr/hdr.lua applies.
+// switches HDR on or off. The work is done by MonitorService (./hdrctl), which
+// writes the settings that hypr/monitor-control.lua applies.
 BarWidget {
   id: root
-  moduleName: "sugan.hdr"
+  moduleName: "sugan.monitor-control"
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -19,7 +19,7 @@ BarWidget {
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  HdrService { id: hdr }
+  MonitorService { id: hdr }
 
   // Re-read on open: the monitor or the panel may have changed it meanwhile.
   onPopupOpenChanged: if (popupOpen) { hdr.refresh(); hdr.refreshBrightness() }
