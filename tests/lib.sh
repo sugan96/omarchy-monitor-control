@@ -24,8 +24,7 @@ sandbox() {
   export XDG_CACHE_HOME="$SANDBOX/cache"
   export XDG_DATA_HOME="$SANDBOX/data"
   export STUB_LOG="$SANDBOX/stub.log"
-  unset STUB_MONITORS STUB_EVAL_OUTPUT STUB_EVAL_EXIT STUB_DDC_DETECT STUB_DDC_VALUE \
-    STUB_DDC_GET_EXIT STUB_DDC_SET_EXIT STUB_DDC_BAD_BUS OMARCHY_PATH
+  unset STUB_MONITORS STUB_EVAL_OUTPUT STUB_EVAL_EXIT OMARCHY_PATH
   mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
   chmod 700 "$XDG_RUNTIME_DIR"
   : >"$STUB_LOG"
@@ -138,18 +137,16 @@ count_lines() { grep -cF -- "$1" "$2" 2>/dev/null || true; }
 # --- Runner ------------------------------------------------------------------
 
 # Every hyprctl call any test makes must be the monitor list or the one fixed
-# eval; ddcutil setvcp only from the brightness tests.
+# eval; ddcutil never.
 check_stub_log() {
-  local log="$1" allow_setvcp="$2" line bad=()
+  local log="$1" line bad=()
   while IFS= read -r line; do
     case $line in
       "hyprctl monitors all -j" | "$EVAL_LINE") ;;
-      "ddcutil detect --terse" | "ddcutil --bus "*" getvcp 10 --terse") ;;
-      "ddcutil --bus "*" setvcp 10 "*) [[ $allow_setvcp == 1 ]] || bad+=("$line") ;;
       *) bad+=("$line") ;;
     esac
   done <"$log"
-  ((${#bad[@]} == 0)) || { fail "only the fixed hyprctl/ddcutil calls are made" "${bad[@]}"; return 1; }
+  ((${#bad[@]} == 0)) || { fail "only the fixed hyprctl calls are made" "${bad[@]}"; return 1; }
 }
 
 # t NAME FUNCTION: run one test in its own sandbox.
@@ -161,7 +158,7 @@ t() {
     sandbox "$dir"
     set +e
     "$fn"
-    check_stub_log "$STUB_LOG" "${ALLOW_SETVCP:-0}"
+    check_stub_log "$STUB_LOG"
     exit 0
   ) 2>&1
   local rc=$?

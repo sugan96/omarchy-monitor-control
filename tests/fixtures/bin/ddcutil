@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stub ddcutil for tests. hdrctl no longer talks to the monitor over DDC/CI
+# (brightness is Omarchy's own), so any call is a bug: it is logged to
+# $STUB_LOG, where the runner's log check fails the test, and refused.
+printf 'ddcutil %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+echo "stub ddcutil: hdrctl must not call ddcutil: $*" >&2
+exit 1

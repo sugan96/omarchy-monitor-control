@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Run every test: hdrctl against stub hyprctl and ddcutil, the Hyprland Lua
-# module under a mock hl (when Lua is installed), static checks of the QML and
-# translations, and `omarchy plugin validate` (when the command is there).
+# Run every test: hdrctl against a stub hyprctl (and a ddcutil stub that only
+# refuses), the Hyprland Lua module under a mock hl (when Lua is installed),
+# static checks of the QML and translations, and `omarchy plugin validate`
+# (when the command is there).
 #
 #   tests/run.sh            run everything
 #   VERBOSE=1 tests/run.sh  also print the output of passing tests

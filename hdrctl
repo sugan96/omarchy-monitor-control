@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # hdrctl: the Monitor Control plugin's helper. It owns the settings file that
-# hypr/monitor-control.lua applies, sets up the Hyprland side, and reads and
-# sets the monitor's own brightness over DDC/CI. Every command that prints
-# prints JSON on stdout; errors go to stderr with a non-zero exit.
+# hypr/monitor-control.lua applies, and sets up the Hyprland side. Every
+# command that prints prints JSON on stdout; errors go to stderr with a
+# non-zero exit.
 #
 #   hdrctl state                 print settings, monitor and setup as JSON
 #   hdrctl set KEY VALUE [...]   change settings, apply, print state
 #   hdrctl toggle                flip HDR on/off, apply, print state
-#   hdrctl apply                 ask Hyprland to re-apply the saved settings
-#   hdrctl brightness [N|+N|-N]  read, set or step the monitor's brightness
+#   hdrctl apply                 bring the saved mode up to date, then ask
+#                                Hyprland to re-apply the saved settings
 #   hdrctl status                print whether the Hyprland side is set up
 #   hdrctl setup                 load the module from hypr/monitors.lua
 #   hdrctl unsetup               take it out again
@@ -16,10 +16,21 @@
 # Exit codes: 0 ok, 1 error, 2 setup refused (no monitors.lua, unsafe path or
 # file), 3 setup needed (apply with the module not set up).
 #
-# Brightness is the monitor's backlight setting (VCP 0x10), not a Hyprland
-# setting, so it is not kept in the settings file. The I2C bus of the monitor
-# is cached in a file of its own, so a brightness call running beside an HDR
-# call never rewrites the settings the other one is saving.
+# Who owns the mode: Omarchy's Display panel and its `omarchy hyprland monitor`
+# commands own the resolution (and scale, rotation, position), saved by
+# Omarchy per monitor. hdrctl owns only the refresh rate of the controlled
+# monitor, at whatever resolution it runs:
+#   - `set mode` takes a mode at the monitor's current resolution only.
+#   - A remembered SDR or HDR mode at another resolution (the resolution was
+#     changed in the panel since) is moved to the same rate at the new
+#     resolution, within 0.5 Hz, or forgotten when there is none.
+#   - The 10-bit limit pins the fastest mode at or below it at the current
+#     resolution, and hdr_limit_modes keeps that mode for every resolution, so
+#     the Lua module can hold the limit when the panel changes the resolution
+#     before hdrctl runs again.
+#   - The Lua module uses the saved mode only on a rule for the same
+#     resolution; a rule for another resolution keeps its own mode (see
+#     hypr/monitor-control.lua).
 #
 # Every value is checked against a fixed pattern before it is written, and
 # nothing from the state file or the command line reaches a shell or Lua
@@ -40,10 +51,6 @@ STATE_DIR="$STATE_HOME/omarchy-monitor-control"
 STATE="$STATE_DIR/settings"
 # Where version 0.2 (sugan.hdr) kept its settings; copied once, never removed.
 OLD_STATE="$STATE_HOME/sugan-hdr/settings"
-# A cache, so it lives with the session (and reading brightness writes
-# nothing that outlasts it).
-CACHE_DIR="${XDG_RUNTIME_DIR:-$STATE_DIR}/omarchy-monitor-control"
-BUS_FILE="$CACHE_DIR/ddc-bus"
 
 HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 MONITORS_LUA="$HYPR_DIR/monitors.lua"
@@ -57,10 +64,14 @@ APPLY_END="-- <<< omarchy-monitor-control: apply <<<"
 # mode is the mode in use; mode_sdr and mode_hdr remember the last one picked
 # in each, so switching HDR brings that one back. "unset" until first seeded.
 # hdr_max_refresh is the fastest rate 10-bit may run at; 0 = no limit.
-KEYS=(output enabled auto_hdr sdrbrightness sdrsaturation mode hdr_max_refresh mode_auto mode_sdr mode_hdr)
+# hdr_limit_modes is derived from it: the fastest mode at or below the limit
+# for each resolution, comma-separated, for the Lua module; empty = no limit.
+# A key not listed here (auto_hdr, from 0.3) is ignored and dropped on save.
+KEYS=(output enabled sdrbrightness sdrsaturation mode hdr_max_refresh mode_auto mode_sdr mode_hdr hdr_limit_modes)
 declare -A S=(
-  [output]="" [enabled]=0 [auto_hdr]=0 [sdrbrightness]=1.0 [sdrsaturation]=1.0
+  [output]="" [enabled]=0 [sdrbrightness]=1.0 [sdrsaturation]=1.0
   [mode]="" [hdr_max_refresh]=0 [mode_auto]=0 [mode_sdr]=unset [mode_hdr]=unset
+  [hdr_limit_modes]=""
 )
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
@@ -86,8 +97,8 @@ load() {
   # A value the file was edited into: back to its default, so nothing below
   # works from something it can't parse.
   [[ ${S[enabled]} =~ ^[01]$ ]] || S[enabled]=0
-  [[ ${S[auto_hdr]} =~ ^[01]$ ]] || S[auto_hdr]=0
   [[ ${S[mode_auto]} =~ ^[01]$ ]] || S[mode_auto]=0
+  valid_limit_modes "${S[hdr_limit_modes]}" || S[hdr_limit_modes]=""
   num_between "${S[sdrbrightness]}" 0.5 2.0 || S[sdrbrightness]=1.0
   num_between "${S[sdrsaturation]}" 0.5 1.5 || S[sdrsaturation]=1.0
   valid_limit "${S[hdr_max_refresh]}" || S[hdr_max_refresh]=0
@@ -102,9 +113,9 @@ load() {
 
 save() {
   mkdir -p "$STATE_DIR"
-  local tmp k
+  local tmp
   tmp=$(mktemp "$STATE_DIR/.settings.XXXXXX")
-  for k in "${KEYS[@]}"; do printf '%s=%s\n' "$k" "${S[$k]}"; done >"$tmp"
+  serialized >"$tmp"
   mv -f "$tmp" "$STATE"
 }
 
@@ -152,19 +163,31 @@ valid_limit() {
 
 valid_mode_text() { [[ $1 =~ ^[0-9]{2,5}x[0-9]{2,5}@[0-9]{1,4}(\.[0-9]{1,3})?$ ]]; }
 
+# Empty, or modes joined by commas.
+valid_limit_modes() {
+  local m
+  [[ -z $1 ]] && return 0
+  [[ ${#1} -le 4000 && $1 != *,,* && $1 != ,* && $1 != *, ]] || return 1
+  local IFS=,
+  for m in $1; do valid_mode_text "$m" || return 1; done
+}
+
 # A monitor description: printable, one line, bounded.
 valid_output_text() { [[ -n $1 && ${#1} -le 200 && $1 != *[[:cntrl:]]* ]]; }
 
 validate() {
   local k="$1" v="$2" mon="$3"
   case $k in
-    enabled | auto_hdr) [[ $v =~ ^[01]$ ]] ;;
+    enabled) [[ $v =~ ^[01]$ ]] ;;
     sdrbrightness) num_between "$v" 0.5 2.0 ;;
     sdrsaturation) num_between "$v" 0.5 1.5 ;;
     hdr_max_refresh) valid_limit "$v" ;;
     mode)
+      # One of the monitor's modes at the resolution it runs: the resolution
+      # is changed in Omarchy's Display panel, not here.
       [[ -z $v ]] || { valid_mode_text "$v" &&
-        jq -e --arg m "${v}Hz" '.availableModes | index($m)' <<<"$mon" >/dev/null; } ;;
+        jq -e --arg m "${v}Hz" --arg res "${v%@*}" \
+          '(.availableModes | index($m)) and "\(.width)x\(.height)" == $res' <<<"$mon" >/dev/null; } ;;
     output)
       # The full description of a connected, enabled, HDR-capable monitor.
       valid_output_text "$v" &&
@@ -176,7 +199,7 @@ validate() {
 
 # --- Modes ------------------------------------------------------------------
 
-ten_bit() { [[ ${S[enabled]} == 1 || ${S[auto_hdr]} == 1 ]]; }
+ten_bit() { [[ ${S[enabled]} == 1 ]]; }
 
 limited() { awk -v m="${S[hdr_max_refresh]}" 'BEGIN { exit !(m+0 > 0) }'; }
 
@@ -195,13 +218,48 @@ seed_slots() {
   return 0
 }
 
+# A remembered mode at another resolution than the monitor runs (the
+# resolution was changed in the Display panel since it was picked): the mode
+# at the current resolution with the same rate, within 0.5 Hz, or none. A mode
+# at the current resolution, or none, comes back as it is.
+refit() {
+  local m="$1" mon="$2"
+  if [[ -z $m || $m == unset ]] || ! valid_mode_text "$m"; then
+    printf '%s' "$m"
+    return 0
+  fi
+  jq -r --arg m "$m" '
+    "\(.width)x\(.height)" as $res | ($m | split("@")) as $p
+    | if $p[0] == $res then $m else
+        [.availableModes[] | sub("Hz$"; "") | select(startswith($res + "@"))
+         | {m: ., d: ((split("@")[1] | tonumber) - ($p[1] | tonumber) | fabs)}
+         | select(.d <= 0.5)]
+        | min_by(.d) | .m // ""
+      end' <<<"$mon"
+}
+
+# The fastest mode at or below the limit for each resolution the monitor
+# offers, comma-separated; empty without a limit.
+limit_modes() {
+  local mon="$1"
+  limited || return 0
+  jq -r --arg max "${S[hdr_max_refresh]}" '($max | tonumber) as $max |
+    [.availableModes[] | sub("Hz$"; "")
+     | {res: split("@")[0], m: ., r: (split("@")[1] | tonumber)}
+     | select(.r <= $max + 0.5)]
+    | group_by(.res) | map(max_by(.r).m) | join(",")' <<<"$mon"
+}
+
 # Settle the mode to run: the one last picked for the current HDR state (or
 # the config's, when none was), unless 10-bit is on with a limit set and that
 # would run faster than the limit. Then pin the fastest mode at the current
 # resolution that fits, and remember the pin was ours (mode_auto) so it is let
-# go once it isn't needed.
+# go once it isn't needed. Returns 1, changing nothing, when no mode at the
+# current resolution fits under the limit.
 fit_mode() {
-  local mon="$1" wanted rate
+  local mon="$1" wanted rate k
+  for k in mode_sdr mode_hdr; do S[$k]=$(refit "${S[$k]}" "$mon"); done
+  S[hdr_limit_modes]=$(limit_modes "$mon")
   wanted=${S[$(slot)]}
   validate mode "$wanted" "$mon" || wanted=""
 
@@ -211,20 +269,20 @@ fit_mode() {
     elif [[ ${S[mode_auto]} == 0 && -z ${S[mode]} ]]; then
       rate=$(jq -r '.refreshRate' <<<"$mon")  # the config's mode, running now
     else
-      # Pinned by us, so what the config would run is not known: assume the
-      # fastest rate at this resolution.
+      # Pinned by us, or a mode for another resolution, so what the config
+      # would run is not known: assume the fastest rate at this resolution.
       rate=$(jq -r '"\(.width)x\(.height)" as $res
         | [.availableModes[] | sub("Hz$"; "") | select(startswith($res + "@")) | split("@")[1] | tonumber]
         | max // 0' <<<"$mon")
     fi
     if awk -v r="$rate" -v m="${S[hdr_max_refresh]}" 'BEGIN { exit !(r+0 > m+0.5) }'; then
       local best
-      best=$(jq -r --argjson max "${S[hdr_max_refresh]}" '
+      best=$(jq -r --arg max "${S[hdr_max_refresh]}" '($max | tonumber) as $max |
         "\(.width)x\(.height)" as $res
         | [.availableModes[] | sub("Hz$"; "") | select(startswith($res + "@"))
            | {m: ., r: (split("@")[1] | tonumber)} | select(.r <= $max + 0.5)]
         | max_by(.r) | .m // empty' <<<"$mon")
-      [[ -n $best ]] || die "No mode at or below ${S[hdr_max_refresh]} Hz at this resolution"
+      [[ -n $best ]] || return 1
       S[mode]=$best
       S[mode_auto]=1
       return 0
@@ -233,6 +291,9 @@ fit_mode() {
   S[mode]=$wanted
   S[mode_auto]=0
 }
+
+# The settings as they would be saved, to tell whether anything changed.
+serialized() { local k; for k in "${KEYS[@]}"; do printf '%s=%s\n' "$k" "${S[$k]}"; done; }
 
 # --- Hyprland integration ---------------------------------------------------
 
@@ -310,7 +371,7 @@ installed_module() {
 
 status_json() {
   local file="" exists=false lua=false installed=false current=false legacy=false
-  local module_in="" ddc=false reason=""
+  local module_in="" reason=""
   [[ -f $HYPR_DIR/hyprland.lua ]] && lua=true
   if [[ -f $MONITORS_LUA ]]; then
     exists=true
@@ -324,14 +385,13 @@ status_json() {
     # The hand-made setup this plugin started as: a require of hypr.hdr.
     grep -Eq '^[^-]*require\(["'\'']hypr\.hdr["'\'']\)' "$file" && legacy=true
   fi
-  command -v ddcutil >/dev/null 2>&1 && ddc=true
   if [[ $lua == false ]]; then reason="no-lua-config"
   elif [[ $exists == false ]]; then reason="no-monitors-lua"
   elif ! safe_module_path; then reason="unsafe-path"
   fi
   jq -n --argjson installed "$installed" --argjson current "$current" \
     --argjson lua "$lua" --argjson exists "$exists" --argjson legacy "$legacy" \
-    --argjson ddc "$ddc" --arg module "$MODULE" --arg moduleIn "$module_in" \
+    --arg module "$MODULE" --arg moduleIn "$module_in" \
     --arg monitorsLua "$MONITORS_LUA" --arg reason "$reason" '
     {
       installed: $installed,
@@ -342,7 +402,6 @@ status_json() {
       module: $module,
       installedModule: $moduleIn,
       legacyHdrModule: $legacy,
-      ddcutil: $ddc,
       canSetup: ($reason == ""),
       reason: $reason
     }'
@@ -462,7 +521,7 @@ state() {
   [[ -n $mon ]] || mon=null
   jq -n --argjson mon "$mon" --argjson all "$(monitors)" --argjson setup "$(status_json)" \
     --arg applied "$applied" \
-    --arg output "${S[output]}" --arg enabled "${S[enabled]}" --arg auto_hdr "${S[auto_hdr]}" \
+    --arg output "${S[output]}" --arg enabled "${S[enabled]}" \
     --arg sdrbrightness "${S[sdrbrightness]}" --arg sdrsaturation "${S[sdrsaturation]}" \
     --arg mode "${S[mode]}" --arg max "${S[hdr_max_refresh]}" --arg mode_auto "${S[mode_auto]}" \
     --arg mode_sdr "${S[mode_sdr]}" --arg mode_hdr "${S[mode_hdr]}" '
@@ -474,7 +533,6 @@ state() {
     {
       output: $output,
       enabled: ($enabled == "1"),
-      autoHdr: ($auto_hdr == "1"),
       sdrBrightness: ($sdrbrightness | tonumber),
       sdrSaturation: ($sdrsaturation | tonumber),
       mode: $mode,
@@ -500,80 +558,10 @@ state() {
     } + (if $applied == "" then {} else {applied: $applied} end)'
 }
 
-# --- Brightness (DDC/CI) ----------------------------------------------------
-
-# The I2C bus ddcutil reaches the monitor on, found by its DRM connector
-# (card1-DP-2) and cached; empty when the monitor doesn't answer DDC/CI.
-ddc_bus() {
-  local name="$1" bus=""
-  if [[ -f $BUS_FILE ]]; then
-    local cached_name=""
-    read -r bus cached_name <"$BUS_FILE" || true
-    [[ $bus =~ ^[0-9]+$ && $cached_name == "$name" ]] && { printf '%s' "$bus"; return 0; }
-    bus=""
-  fi
-  bus=$(ddcutil detect --terse 2>/dev/null | awk -v want="$name" '
-    /I2C bus:/ { split($NF, p, "-"); bus = p[length(p)] }
-    /DRM connector:/ { c = $NF; sub(/^card[0-9]+-/, "", c); if (c == want) { print bus; exit } }') || true
-  if [[ $bus =~ ^[0-9]+$ ]]; then
-    mkdir -p "$CACHE_DIR"
-    printf '%s %s\n' "$bus" "$name" >"$BUS_FILE"
-    printf '%s' "$bus"
-  fi
-}
-
-brightness_json() {
-  local bus="$1" out cur max
-  # "VCP 10 C <current> <max>"
-  out=$(ddcutil --bus "$bus" getvcp 10 --terse 2>/dev/null) || return 1
-  read -r _ _ _ cur max <<<"$out"
-  [[ $cur =~ ^[0-9]+$ && $max =~ ^[0-9]+$ ]] || return 1
-  printf '{"available":true,"value":%d,"max":%d,"bus":%d}\n' "$cur" "$max" "$bus"
-}
-
-unavailable() { jq -cn --arg code "$1" --arg reason "$2" '{available: false, code: $code, reason: $reason}'; }
-
-brightness() {
-  command -v ddcutil >/dev/null || { unavailable no-ddcutil "ddcutil is not installed"; return 0; }
-  local mon name bus
-  mon=$(target)
-  [[ -n $mon ]] || { unavailable no-monitor "The monitor is not connected"; return 0; }
-  name=$(jq -r '.name' <<<"$mon")
-  [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || { unavailable no-monitor "The monitor is not connected"; return 0; }
-  bus=$(ddc_bus "$name")
-  [[ -n $bus ]] || { unavailable no-ddc "The monitor does not answer DDC/CI"; return 0; }
-
-  local now
-  # A stale cached bus (the monitor moved ports): look it up once more.
-  if ! now=$(brightness_json "$bus"); then
-    rm -f "$BUS_FILE"
-    bus=$(ddc_bus "$name")
-    if [[ -z $bus ]] || ! now=$(brightness_json "$bus"); then
-      unavailable no-ddc "The monitor does not answer DDC/CI"
-      return 0
-    fi
-  fi
-  [[ $# -eq 0 ]] && { printf '%s\n' "$now"; return 0; }
-
-  local arg="$1" cur max new
-  cur=$(jq -r '.value' <<<"$now")
-  max=$(jq -r '.max' <<<"$now")
-  case $arg in
-    [+-]*) [[ $arg =~ ^[+-][0-9]{1,3}$ ]] || die "Invalid brightness step"; new=$((cur ${arg:0:1} 10#${arg:1})) ;;
-    *) [[ $arg =~ ^[0-9]{1,3}$ ]] || die "Invalid brightness"; new=$((10#$arg)) ;;
-  esac
-  ((new < 0)) && new=0
-  ((new > max)) && new=$max
-  ((new == cur)) || ddcutil --bus "$bus" setvcp 10 "$new" >/dev/null 2>&1 ||
-    die "The monitor refused the brightness change (some monitors lock it in HDR mode)"
-  # setvcp verifies the write, and a read straight after it can still return
-  # the old level on some monitors, so report the level that was set.
-  printf '{"available":true,"value":%d,"max":%d,"bus":%d}\n' "$new" "$max" "$bus"
-}
 
 # --- Main -------------------------------------------------------------------
 
-usage="usage: hdrctl state | set KEY VALUE ... | toggle | apply | brightness [N|+N|-N] | status | setup | unsetup"
+usage="usage: hdrctl state | set KEY VALUE ... | toggle | apply | status | setup | unsetup"
 
 cmd=${1:-state}
 shift || true
@@ -592,19 +580,32 @@ seed_slots
 case $cmd in
   state)
     autodetect
+    # What the next change will settle on, shown without saving it: a mode
+    # remembered at a resolution the monitor no longer runs is moved over.
+    mon=$(target)
+    if [[ -n $mon ]]; then fit_mode "$mon" || true; fi
     state
     ;;
   apply)
+    # Bring the saved mode up to date first, for a resolution changed in the
+    # Display panel since the last change here. Only when set up, so apply
+    # before setup still asks nothing and writes nothing.
+    if integration_ready; then
+      read_monitors
+      mon=$(target)
+      if [[ -n $mon ]]; then
+        before=$(serialized)
+        if fit_mode "$mon" && [[ $(serialized) != "$before" ]]; then
+          migrate
+          save
+        fi
+      fi
+    fi
     case $(apply) in
       ok) ;;
       setup-needed) echo "Setup needed: run hdrctl setup" >&2; exit 3 ;;
       *) die "Hyprland did not apply the settings; it may not have loaded the module yet" ;;
     esac
-    ;;
-  brightness)
-    autodetect
-    (($# <= 1)) || die "usage: hdrctl brightness [N|+N|-N]"
-    brightness "$@"
     ;;
   toggle | set)
     migrate
@@ -627,7 +628,7 @@ case $cmd in
             if [[ $2 != "${S[output]}" ]]; then
               # The remembered modes belonged to the other monitor.
               S[output]=$2
-              S[mode]="" S[mode_auto]=0 S[mode_sdr]="" S[mode_hdr]=""
+              S[mode]="" S[mode_auto]=0 S[mode_sdr]="" S[mode_hdr]="" S[hdr_limit_modes]=""
             fi
             mon=$(target)
             ;;
@@ -640,7 +641,9 @@ case $cmd in
         shift 2
       done
     fi
-    [[ -n $mon ]] && fit_mode "$mon"
+    if [[ -n $mon ]]; then
+      fit_mode "$mon" || die "No mode at or below ${S[hdr_max_refresh]} Hz at this resolution"
+    fi
     save
     state "$(apply)"
     ;;

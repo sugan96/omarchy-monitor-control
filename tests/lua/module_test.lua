@@ -82,8 +82,8 @@ local function mock(opts)
     handlers = {},  -- hl.on handlers by event
     shell = {},     -- commands o.shell_succeeds was asked about
     monitors = opts.monitors or {
-      { name = "DP-2", description = GIGA, scale = 1.6 },
-      { name = "HDMI-A-1", description = EXAMPLE, scale = 1 },
+      { name = "DP-2", description = GIGA, scale = 1.6, width = 3840, height = 2160, refresh_rate = 119.91 },
+      { name = "HDMI-A-1", description = EXAMPLE, scale = 1, width = 2560, height = 1440, refresh_rate = 60 },
     },
   }
   env.base = function(rule)
@@ -127,8 +127,18 @@ end
 
 local function last() return env.calls[#env.calls] end
 
-local HDR_ON = { "output=" .. GIGA, "enabled=1", "auto_hdr=0", "sdrbrightness=1.3", "sdrsaturation=1.2", "mode=3840x2160@97.98" }
-local HDR_OFF = { "output=" .. GIGA, "enabled=0", "auto_hdr=0", "sdrbrightness=1.3", "sdrsaturation=1.2", "mode=" }
+local HDR_ON = { "output=" .. GIGA, "enabled=1", "sdrbrightness=1.3", "sdrsaturation=1.2", "mode=3840x2160@97.98" }
+local HDR_OFF = { "output=" .. GIGA, "enabled=0", "sdrbrightness=1.3", "sdrsaturation=1.2", "mode=" }
+-- HDR with a 98 Hz limit: hdrctl's pin at 4K and its fits per resolution.
+local LIMIT_MODES = "hdr_limit_modes=1920x1080@60.00,2560x1440@59.95,3840x2160@97.98"
+local HDR_LIMITED = { "output=" .. GIGA, "enabled=1", "mode=3840x2160@97.98", LIMIT_MODES }
+
+-- A monitor that runs at another resolution now (changed in the panel).
+local function runs_at(width, height, rate)
+  for _, m in ipairs(env.monitors) do
+    if m.name == "DP-2" then m.width, m.height, m.refresh_rate = width, height, rate end
+  end
+end
 
 -- --- Tests ------------------------------------------------------------------
 
@@ -186,17 +196,25 @@ test("outside HDR, SDR brightness and saturation are 1.0 and cm is the config's"
   eq("the config's cm and bitdepth are kept", { "dcip3", 10 }, { last().cm, last().bitdepth })
   hl.monitor({ output = "DP-2", cm = "hdr" })
   eq("a config cm of hdr is not kept outside HDR", "srgb", last().cm)
-  hl.monitor({ output = "", cm = "wide" })
-  hl.monitor({ output = "DP-2" })
-  eq("the general rule's cm counts as the config's", "wide", last().cm)
 end)
 
-test("Auto HDR alone: 10-bit, SDR cm, neutral SDR values", function()
+test("the general rule's cm counts as the config's", function()
+  mock()
+  write_settings(HDR_OFF)
+  load_module()
+  hl.monitor({ output = "", cm = "wide" })
+  hl.monitor({ output = "DP-2" })
+  eq("cm", "wide", last().cm)
+end)
+
+test("an old auto_hdr key does nothing: SDR stays 8-bit, no render config", function()
   mock()
   write_settings({ "output=" .. GIGA, "enabled=0", "auto_hdr=1", "sdrbrightness=1.3" })
-  load_module()
+  local M = load_module()
   hl.monitor({ output = "DP-2" })
-  eq("fields", { 10, "srgb", 1.0 }, { last().bitdepth, last().cm, last().sdrbrightness })
+  eq("fields", { 8, "srgb", 1.0 }, { last().bitdepth, last().cm, last().sdrbrightness })
+  M.apply()
+  eq("no hl.config call (render.cm_auto_hdr is left alone)", 0, #env.configs)
 end)
 
 test("stored SDR values apply in HDR; garbage falls back to 1.0", function()
@@ -221,7 +239,6 @@ test("apply() rebuilds the monitor's full rule from the rules seen", function()
     output = "DP-2", mode = "3840x2160@97.98", position = "0x0", scale = 1.6,
     cm = "hdr", bitdepth = 10, sdrbrightness = 1.3, sdrsaturation = 1.2,
   }, env.calls[1])
-  eq("auto HDR set off", { render = { cm_auto_hdr = 0 } }, env.configs[#env.configs])
 
   write_settings(HDR_OFF)
   env.calls = {}
@@ -231,9 +248,6 @@ test("apply() rebuilds the monitor's full rule from the rules seen", function()
     cm = "srgb", bitdepth = 8, sdrbrightness = 1.0, sdrsaturation = 1.0,
   }, env.calls[1])
 
-  write_settings({ "output=" .. GIGA, "auto_hdr=1" })
-  o.monitor_control.apply()
-  eq("auto HDR on", { render = { cm_auto_hdr = 1 } }, env.configs[#env.configs])
 end)
 
 test("apply() with no rules seen fills from the monitor", function()
@@ -311,7 +325,7 @@ test("loading twice does not wrap twice", function()
   truthy("still one wrapper deep", rawequal(o.monitor_control.base, env.base))
 end)
 
-test("only hl.monitor, hl.get_monitors, hl.on and hl.config are used", function()
+test("only hl.monitor, hl.get_monitors and hl.on are used", function()
   -- The strict mocks raise on anything else; this runs the paths that touch
   -- Hyprland once more in one go.
   mock({ apple = true })
@@ -321,6 +335,152 @@ test("only hl.monitor, hl.get_monitors, hl.on and hl.config are used", function(
   M.apply()
   env.handlers["monitor.added"]({ name = "DP-2" })
   eq("asked about Apple hardware once", { "'/nonexistent-omarchy/bin/omarchy-hw-aarch64-apple'" }, env.shell)
+end)
+
+-- --- Resolution and refresh rate with Omarchy's Display panel ---------------
+-- The panel's commands send hl.monitor({ output, mode = "WxH@R", position,
+-- scale }) through hyprctl eval, and monitor-settings.lua sends its saved
+-- choices on every load. Both come through the wrapper.
+
+local function dp2_calls()
+  local dp = {}
+  for _, c in ipairs(env.calls) do if c.output == "DP-2" then dp[#dp + 1] = c end end
+  return dp
+end
+
+test("a panel resolution change is not undone by a saved mode at the old one", function()
+  mock()
+  write_settings(HDR_ON)
+  local M = load_module()
+  hl.monitor({ output = "DP-2", mode = "2560x1440@144", position = "auto", scale = 1.6 })
+  eq("the panel's mode goes through", "2560x1440@144", last().mode)
+  eq("with the HDR fields", { "hdr", 10 }, { last().cm, last().bitdepth })
+  runs_at(2560, 1440, 144)
+  M.apply()
+  eq("apply() keeps the new resolution", "2560x1440@144", last().mode)
+  hl.monitor({ output = "DP-2", position = "0x0" })
+  eq("a position-only rule (the layout) gets no mode", nil, last().mode)
+end)
+
+test("at the saved mode's resolution the saved rate wins", function()
+  mock()
+  write_settings(HDR_ON)
+  load_module()
+  hl.monitor({ output = "DP-2", mode = "3840x2160@60", position = "auto", scale = 1.6 })
+  eq("the panel's rate at the same resolution", "3840x2160@97.98", last().mode)
+  hl.monitor({ output = "DP-2", mode = "3840x2160" })
+  eq("a rule without a rate", "3840x2160@97.98", last().mode)
+  hl.monitor({ output = "DP-2", mode = "preferred" })
+  eq("preferred, with the monitor running that resolution", "3840x2160@97.98", last().mode)
+end)
+
+test("a rule without a mode takes the saved one only at the resolution it runs", function()
+  mock()
+  write_settings(HDR_ON)
+  load_module()
+  hl.monitor({ output = "DP-2", position = "0x0" })
+  eq("runs 4K: saved mode", "3840x2160@97.98", last().mode)
+  mock()
+  write_settings(HDR_ON)
+  load_module()
+  runs_at(2560, 1440, 144)
+  hl.monitor({ output = "DP-2", position = "0x0" })
+  eq("runs 1440p: no mode", nil, last().mode)
+  hl.monitor({ output = "DP-2", mode = "preferred" })
+  eq("preferred, running 1440p: left alone", "preferred", last().mode)
+end)
+
+test("10-bit limit holds after a panel resolution change", function()
+  mock()
+  write_settings(HDR_LIMITED)
+  local M = load_module()
+  hl.monitor({ output = "DP-2", mode = "2560x1440@144", position = "auto", scale = 1.6 })
+  eq("over the limit at the new resolution: its fit", "2560x1440@59.95", last().mode)
+  runs_at(2560, 1440, 59.95)
+  M.apply()
+  eq("apply() too", "2560x1440@59.95", last().mode)
+  hl.monitor({ output = "DP-2", mode = "2560x1440@59.95" })
+  eq("under the limit: as sent", "2560x1440@59.95", last().mode)
+  hl.monitor({ output = "DP-2", mode = "2560x1440" })
+  eq("no rate (Hyprland would take the fastest): the fit", "2560x1440@59.95", last().mode)
+  hl.monitor({ output = "DP-2", mode = "1680x1050@59.95" })
+  eq("a resolution with no fit listed: as sent", "1680x1050@59.95", last().mode)
+  hl.monitor({ output = "DP-2", mode = "3840x2160@144" })
+  eq("back at the saved resolution: the saved pin", "3840x2160@97.98", last().mode)
+
+  mock()
+  write_settings(HDR_LIMITED)
+  load_module()
+  runs_at(2560, 1440, 144)
+  hl.monitor({ output = "DP-2", position = "0x0" })
+  eq("no mode, running over the limit: the fit", "2560x1440@59.95", last().mode)
+  hl.monitor({ output = "DP-2", mode = "preferred" })
+  eq("preferred: the fit at the resolution it runs", "2560x1440@59.95", last().mode)
+
+  mock()
+  write_settings({ "output=" .. GIGA, "enabled=0", LIMIT_MODES })
+  load_module()
+  hl.monitor({ output = "DP-2", mode = "2560x1440@144" })
+  eq("SDR (8-bit): no limit", { "2560x1440@144", 8 }, { last().mode, last().bitdepth })
+
+  mock()
+  write_settings({ "output=" .. GIGA, "enabled=1", "hdr_limit_modes=2560x1440@59.95,os.exit(3),x@y" })
+  load_module()
+  hl.monitor({ output = "DP-2", mode = "2560x1440@144" })
+  eq("garbage entries are skipped", "2560x1440@59.95", last().mode)
+end)
+
+test("rules for one output layer, so apply() keeps the config's fields", function()
+  mock()
+  write_settings(HDR_ON)
+  local M = load_module()
+  -- hypr/monitors.lua, then monitor-settings.lua's partial rule.
+  hl.monitor({ output = "DP-2", mode = "preferred", position = "0x0", scale = 1.6, vrr = 1, bitdepth = 10 })
+  hl.monitor({ output = "DP-2", mode = "3840x2160@60", scale = 1.5 })
+  env.calls = {}
+  M.apply()
+  eq("full rule", {
+    output = "DP-2", mode = "3840x2160@97.98", position = "0x0", scale = 1.5, vrr = 1,
+    cm = "hdr", bitdepth = 10, sdrbrightness = 1.3, sdrsaturation = 1.2,
+  }, env.calls[1])
+  write_settings(HDR_OFF)
+  M.apply()
+  eq("SDR keeps the config's own bitdepth", { 10, 1, "3840x2160@60" }, { last().bitdepth, last().vrr, last().mode })
+end)
+
+-- A config reload after the resolution was changed in the panel while hdrctl
+-- had pinned a mode at the old one, in Omarchy's order: the general rule,
+-- hypr/monitors.lua (load block, rules, apply block), then monitor-settings.lua
+-- sending the panel's saved choice.
+local function reload(running_width, running_height, running_rate)
+  mock()
+  write_settings(HDR_LIMITED)
+  runs_at(running_width, running_height, running_rate)
+  hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
+  local M = load_module()
+  hl.monitor({ output = "DP-2", position = "0x0", vrr = 1 })
+  M.apply()
+  hl.monitor({ output = "DP-2", mode = "2560x1440@144", position = "0x0", scale = 1.25 })
+  return dp2_calls()
+end
+
+test("reload order: the panel's resolution and the 10-bit limit both hold", function()
+  local dp = reload(2560, 1440, 59.95)
+  for i, c in ipairs(dp) do
+    truthy("rule " .. i .. " never forces the old resolution: " .. tostring(c.mode),
+      not tostring(c.mode):match("^3840x2160"))
+  end
+  eq("the last rule: panel resolution, limited rate, config fields", {
+    output = "DP-2", mode = "2560x1440@59.95", position = "0x0", scale = 1.25,
+    cm = "hdr", bitdepth = 10, sdrbrightness = 1.0, sdrsaturation = 1.0,
+  }, dp[#dp])
+  eq("apply() in between kept vrr", 1, dp[2].vrr)
+
+  -- A cold start: the monitor comes up at its preferred 4K, where the saved
+  -- pin applies, until the panel's choice arrives.
+  dp = reload(3840, 2160, 60)
+  eq("apply block at 4K: the pin", "3840x2160@97.98", dp[2].mode)
+  eq("then the panel's resolution, limited", "2560x1440@59.95", dp[#dp].mode)
 end)
 
 -- wide-gamut.lua: Omarchy loads it before monitors.lua, so its wrapper sits
@@ -396,7 +556,7 @@ local function integration(monitors_lua)
     output = "DP-2", mode = "3840x2160@97.98", position = "0x0", scale = 1.5,
     cm = "hdr", bitdepth = 10, sdrbrightness = 1.3, sdrsaturation = 1.1,
   }, dp[2])
-  eq("and set auto HDR", { render = { cm_auto_hdr = 0 } }, env.configs[#env.configs])
+  for _, c in ipairs(env.configs) do truthy("render.cm_auto_hdr is never set", c.render == nil) end
   -- A config reload in the same Lua state: no double wrap.
   chunk()
   truthy("reload keeps one wrapper", rawequal(o.monitor_control.base, env.base))
