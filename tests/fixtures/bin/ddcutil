@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Stub ddcutil for tests: logs its arguments to $STUB_LOG. `detect --terse`
+# prints $STUB_DDC_DETECT (default: the captured fixture); `getvcp 10` prints
+# "VCP 10 C $STUB_DDC_VALUE 100" (default 35); `setvcp` exits $STUB_DDC_SET_EXIT.
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+printf 'ddcutil %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+args=" $* "
+case $args in
+  *" detect "*) cat "${STUB_DDC_DETECT:-$here/../ddcutil-detect.txt}" ;;
+  *" getvcp 10 "*) [[ ${STUB_DDC_GET_EXIT:-0} == 0 ]] || exit "$STUB_DDC_GET_EXIT"; echo "VCP 10 C ${STUB_DDC_VALUE:-35} 100" ;;
+  *" setvcp 10 "*) exit "${STUB_DDC_SET_EXIT:-0}" ;;
+  *) echo "stub ddcutil: unexpected: $*" >&2; exit 1 ;;
+esac

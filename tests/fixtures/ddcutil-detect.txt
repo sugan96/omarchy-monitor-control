@@ -1,0 +1,6 @@
+Display 1
+   I2C bus:          /dev/i2c-5
+   DRM connector:    card1-DP-2
+   drm_connector_id: 103
+   Monitor:          GBT:Gigabyte M32U:SN0000000001
+
