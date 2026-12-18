@@ -13,43 +13,62 @@ The icon is a desktop monitor. While HDR is on, "HDR" is written inside its scre
 - Left-click opens the panel.
 - Scroll changes the brightness of the focused display in 5% steps and shows Omarchy's brightness OSD.
 - Right-click switches HDR on or off, once setup is done.
-- Hover for the monitor, HDR state and brightness.
+- Hover shows the brightness and HDR state. Hovering reads them fresh, which takes about a second with external displays because it asks them over DDC.
 
 ## The panel
 
-From top to bottom. Rows show only when they apply, the same as in Omarchy's panel.
+Sections that don't apply to the shown display are hidden. An SDR monitor has no HDR or 10-bit limit section. From top to bottom:
 
-- **Display picker.** The shown display's name, resolution and refresh rate, with one button per display when more than one is on. Each time the panel opens it starts on the focused display. When it's an HDR monitor, the HDR section below controls that monitor, so picking another HDR monitor here moves HDR control to it.
-- **Brightness.** The shown display's brightness, through Omarchy's own `omarchy-brightness-display`. That covers a laptop's backlight, Apple Studio and Pro Displays, and external monitors over DDC/CI. The row is hidden for a display Omarchy can't set.
+- **Display picker.** The header shows the display's name, resolution and refresh rate, with one button per display when more than one is on. Each time the panel opens it starts on the focused display.
+- **Brightness.** The shown display's brightness, through Omarchy's own `omarchy-monitor-state` and `omarchy-brightness-display`. That covers a laptop's backlight, Apple Studio and Pro Displays, and external monitors over DDC/CI. The row is hidden for a display Omarchy can't set. The panel reads brightness when it opens and every 5 seconds while it's open.
+- **HDR.** A heading with the HDR switch on the right. The switch runs the monitor at 10-bit with Hyprland's `hdr` color management. A note and a button show up under it only when needed:
+  - **Set up**, when the Hyprland side isn't installed yet. See [Set up HDR](#set-up-hdr).
+  - **Use this copy**, when `monitors.lua` loads the module from another copy of the plugin.
+  - A warning, when the old hand-made `require("hypr.hdr")` setup is still loaded.
+  - "HDR is on for" another display, when that display holds HDR. Turning HDR on here turns it off there.
+
+  Under that are the **SDR brightness** and **SDR saturation** sliders, which set how normal, non-HDR windows look while HDR is on. They show the values Hyprland runs with now. Outside HDR the plugin holds both at 1.0 so colors stay accurate, greys the sliders out, and names the saved HDR values in one line.
+- **10-bit refresh limit.** Shown once setup is done. Some connections can't carry 10-bit color at the monitor's fastest rates, and the screen goes blank. The row has **Off** plus each rate below the fastest. With a limit picked, HDR runs the fastest mode at or under it at the current resolution. The limit is one rate for every resolution.
 - **Text size.** One size for the whole desktop, set with `omarchy-display-text-size`. It changes the shell, GTK apps and terminals.
 - **Scale.** Presets from 1x to 4x, rounded to a scale the display's mode can actually use.
 - **Resolution.** Shown when the display offers more than one.
 - **Refresh rate.** The rates the current resolution offers, shown when one is faster than 60 Hz.
-- **Mirror or Extend.** Shown with a built-in display and an external one. Mirror copies the laptop screen to every external monitor.
-- **Layout.** A map of the displays. Drag one to move it, or use the keyboard (see below). Right-click a display to rotate it.
-- **HDR.** Shown when the shown display reports HDR support.
-  - **Set up.** Until the one-time Hyprland setup is done, the section explains what it changes and has a **Set up** button, or says why setup can't run on this system.
-  - **HDR switch.** Runs the monitor at 10-bit with Hyprland's `hdr` color management.
-  - **SDR brightness** and **SDR saturation.** How normal, non-HDR windows look while HDR is on. Outside HDR the plugin keeps both at 1.0 so colors stay accurate, and the sliders are greyed out. The line under them names the values HDR will use.
-  - **10-bit refresh limit.** Off by default. Some connections can't carry 10-bit color at the monitor's fastest rates, and the screen goes blank. Pick a rate here and, while HDR is on, the plugin runs the monitor no faster than that and hides the faster refresh rates.
+- **Layout.** A map of the displays. Drag one to move it, or use the keyboard (see below). Right-click a display to rotate it. With a built-in display and an external one, **Mirror** and **Extend** sit here too. Mirror copies the laptop screen to every external monitor.
 
-On the HDR monitor, the refresh rate is remembered separately for SDR and HDR. Turn HDR on and the monitor goes to the last rate you picked in HDR. Turn it off and it goes back to the last SDR rate. Resolution, scale, rotation, mirroring and layout go through Omarchy's own commands, which save your choices where Omarchy keeps them, the same as with the built-in panel.
+### Which HDR monitor
 
-**TODO (0.4.0): how refresh rate and resolution are split between Omarchy's saved monitor settings and this plugin's settings on the HDR monitor.**
+The plugin controls HDR on one monitor at a time, and it follows the display picker. Touch an HDR control while another HDR-capable display is shown, and that display becomes the controlled one. If HDR was on elsewhere, it goes off there.
+
+### Who owns which setting
+
+Omarchy's Display commands (`omarchy hyprland monitor ...`) own resolution, scale, rotation and position, and save them where Omarchy keeps them. The plugin owns one thing outside HDR itself: the refresh rate of the HDR monitor, at whatever resolution it runs.
+
+- The refresh rate is remembered separately for SDR and HDR. Turn HDR on and the monitor goes to the last rate you picked in HDR. Turn it off and it goes back to the last SDR rate.
+- When the resolution changes, each remembered rate moves to the same rate, within 0.5 Hz, at the new resolution. If the new resolution doesn't have that rate, the plugin forgets it and the mode from the Resolution row runs. The panel runs `hdrctl apply` after a resolution change, so this happens right away.
+- While HDR is on with a 10-bit limit set, a mode with no rate (Hyprland's `preferred`) is replaced by the fastest mode under the limit.
+- If you change the HDR monitor's refresh rate somewhere else, such as Omarchy's own Display widget or `monitors.lua`, the plugin's saved rate for that resolution wins.
 
 ## Keyboard
 
-The panel takes the same keys as Omarchy's Display panel.
+There are no new keys. The panel takes the same keys as Omarchy's Display panel, and the HDR rows fit into them.
 
 | Key | Does |
 | --- | --- |
 | `j` / `k`, Down / Up | Move between rows |
-| `h` / `l`, Left / Right | Move a slider by one step, walk a row of buttons, or show the next display in the picker |
-| Enter, Space | Pick the highlighted scale, resolution, refresh rate, or Mirror/Extend |
+| `h` / `l`, Left / Right | Move a slider, walk a row of buttons, or show the next display in the picker. The SDR sliders move in 0.05 steps |
+| Enter, Space | Pick the highlighted scale, resolution, refresh rate, limit, or Mirror/Extend. On the HDR row, flip the switch, or press Set up or Use this copy when that's the row's button |
 | Ctrl + `h` `j` `k` `l`, Ctrl + arrows | On the layout row, place the shown display left of, below, above or right of the others |
 | `r` | Open the shown display's rotate menu. `j` / `k` pick a quarter turn and Enter applies it |
 | Esc | Close the rotate menu, then the panel |
 | Tab, Shift+Tab | Go to the next or previous panel on the bar |
+
+The SDR sliders are rows of their own only while HDR is on. The panel opens with the keyboard on Brightness, or on HDR when the display has no brightness row, or else on Scale.
+
+Omarchy's Display shortcut, Super+Ctrl+D, opens this panel while the plugin is enabled. The panel also answers IPC as `sugan.monitor-control`, with the Display panel's methods plus `toggleHdr`:
+
+```sh
+omarchy-shell sugan.monitor-control toggleHdr
+```
 
 ## Requirements
 
@@ -62,28 +81,24 @@ The panel takes the same keys as Omarchy's Display panel.
 ## Install
 
 ```sh
-omarchy plugin add https://github.com/OWNER/omarchy-monitor-control
+omarchy plugin add https://github.com/OWNER/omarchy-monitor-control --enable
 ```
 
-### Swap it in for the Display widget
-
-Put Monitor Control next to Omarchy's Display widget, then take the Display widget off the bar:
+The plugin is marked as a clone of Omarchy's Display widget, so enabling it swaps it in. It takes the Display widget's spot on the bar and keeps that entry's settings. If the Display widget isn't on your bar, it goes in the right section. If you added it without `--enable`, enable it now:
 
 ```sh
-omarchy bar put sugan.monitor-control --after omarchy.monitor
-omarchy plugin disable omarchy.monitor
+omarchy plugin enable sugan.monitor-control
 ```
 
-If the Display widget isn't on your bar, put Monitor Control in a section instead:
+If it's enabled but not on the bar, put it there:
 
 ```sh
 omarchy bar put sugan.monitor-control --section right
 ```
 
-To go back to Omarchy's widget:
+To go back to Omarchy's Display widget, disable the plugin. The Display widget returns to the same spot:
 
 ```sh
-omarchy bar put omarchy.monitor --before sugan.monitor-control
 omarchy plugin disable sugan.monitor-control
 ```
 
@@ -134,7 +149,7 @@ If the plugin folder is deleted, the load block finds no file and does nothing, 
 
 Keep the apply block last in the file. If you add monitor rules later, put them above it.
 
-The module wraps `hl.monitor`. Every rule your config sends for the controlled monitor gets the HDR fields added: `bitdepth`, `cm`, `sdrbrightness`, `sdrsaturation`, and the refresh rate the plugin picked for SDR or HDR. The apply block then sends the monitor's full rule once. Rules from Omarchy's monitor commands and from `hyprctl eval` go through the same wrapper, so a scale or rotation change from the panel keeps HDR on. On Apple Silicon Macs, Omarchy's `wide-gamut.lua` wraps `hl.monitor` too. This module wraps around it and passes an explicit `cm` on every rule so the two agree. That path hasn't been tested on a Mac.
+The module wraps `hl.monitor`. Every rule your config sends for the controlled monitor gets the HDR fields added: `bitdepth`, `cm`, `sdrbrightness`, `sdrsaturation`, and the saved SDR or HDR refresh rate at the rule's resolution. While HDR is on with a 10-bit limit, a rule asking for `preferred` gets the fastest mode under the limit instead. The apply block then sends the monitor's full rule once. Rules from Omarchy's monitor commands and from `hyprctl eval` go through the same wrapper, so a scale, resolution or rotation change from the panel keeps HDR on, and a refresh rate set there for the HDR monitor gives way to the plugin's saved one. On Apple Silicon Macs, Omarchy's `wide-gamut.lua` wraps `hl.monitor` too. This module wraps around it and passes an explicit `cm` on every rule so the two agree. That path hasn't been tested on a Mac.
 
 If you set up HDR by hand before with a `require("hypr.hdr")` module, take out its require and apply lines. `hdrctl status` reports it as `"legacyHdrModule": true`, and the panel shows a note until it's gone.
 
@@ -161,7 +176,7 @@ This takes both blocks out, and the blank lines setup added beside them, after m
 
 ## Settings
 
-The HDR settings live in `~/.local/state/omarchy-monitor-control/settings`, or under `$XDG_STATE_HOME` if you set it. It's a plain `key=value` file with the controlled monitor, HDR on or off, the SDR values, the refresh rates remembered for SDR and HDR, and the 10-bit limit. Brightness, scale, text size, resolution, rotation, mirroring and layout aren't in it. Omarchy stores those.
+The HDR settings live in `~/.local/state/omarchy-monitor-control/settings`, or under `$XDG_STATE_HOME` if you set it. It's a plain `key=value` file with the controlled monitor, HDR on or off, the SDR values, the HDR monitor's refresh rate in use, the ones remembered for SDR and HDR, and the 10-bit limit. Brightness, scale, text size, resolution, rotation, mirroring and layout aren't in it. Omarchy stores those. A settings file from 0.3 still works. Its `auto_hdr` line is ignored and dropped the next time the plugin saves.
 
 `hdrctl` is the command-line side of the HDR section:
 
@@ -179,7 +194,8 @@ Exit codes: 0 ok, 1 error, 2 setup refused, 3 setup needed (`apply` before setup
 
 ## Known limits
 
-- HDR controls one monitor at a time. With several HDR monitors, the one shown in the picker is the one the HDR section controls.
+- HDR is on for one monitor at a time. With several HDR monitors, turning HDR on for one turns it off on the other.
+- The 10-bit limit is one rate for every resolution of the monitor.
 - DDC/CI often doesn't get through docks, KVM switches and some USB-C hubs, so external brightness may be missing there. That's the same as with Omarchy's own widget.
 - Some monitors lock their brightness in HDR mode.
 - The Apple Silicon wide-gamut path hasn't been tested on a Mac.
@@ -188,11 +204,13 @@ Exit codes: 0 ok, 1 error, 2 setup refused, 3 setup needed (`apply` before setup
 
 ## Troubleshooting
 
-**There's no brightness row for a display.** Omarchy can't set that display's brightness. Run `omarchy brightness display --monitor <name>`, with the name from the picker. If it prints nothing, the panel can't do better. For an external monitor, turn DDC/CI on in its on-screen menu, connect it directly instead of through a dock or hub, and check that `ddcutil detect` lists it. If `ddcutil` reports permission errors, log out and back in so its udev rule applies.
+**There's no brightness row for a display.** Omarchy can't set that display's brightness. The panel reads it through `omarchy-monitor-state`, the same as Omarchy's own widget, so if the Display widget shows no brightness for it either, the plugin can't do better. For an external monitor, turn DDC/CI on in its on-screen menu, connect it directly instead of through a dock or hub, and check that `ddcutil detect` lists it. If `ddcutil` reports permission errors, log out and back in so its udev rule applies.
 
 **The HDR section isn't there.** It shows only for a display that reports HDR support. Pick the HDR monitor in the display picker, and check that `hyprctl monitors all -j` shows `"hdr": true` for it.
 
 **The HDR switch does nothing.** Run `hdrctl status`. `installed` must be `true`. If `luaConfig` is `false`, the system uses the older `hyprland.conf` config, which this plugin doesn't support. If the panel says "Saved, but Hyprland didn't apply it", run `hyprctl reload` and check `hyprctl configerrors`.
+
+**The refresh rate I set in Omarchy's Display widget or monitors.lua doesn't stick.** On the HDR monitor the plugin owns the refresh rate, and its saved rate for that resolution wins. Pick the rate in this panel instead.
 
 **The panel says monitors.lua loads the module from another copy.** The load block points at a different folder, for example a development checkout. Press **Use this copy** or run `hdrctl setup` from the copy you want.
 
@@ -204,15 +222,15 @@ Exit codes: 0 ok, 1 error, 2 setup refused, 3 setup needed (`apply` before setup
 
 ## Uninstall
 
-Take the blocks out of `monitors.lua` first, while `hdrctl` is still there. Then put Omarchy's Display widget back and remove the plugin:
+Take the blocks out of `monitors.lua` first, while `hdrctl` is still there. Then disable the plugin, which puts Omarchy's Display widget back in its spot, and remove it:
 
 ```sh
 ~/.config/omarchy/plugins/sugan.monitor-control/hdrctl unsetup
-omarchy bar put omarchy.monitor --before sugan.monitor-control
+omarchy plugin disable sugan.monitor-control
 omarchy plugin remove sugan.monitor-control
 ```
 
-If you removed the plugin first, the load block does nothing on its own, but delete both marked blocks from `monitors.lua` by hand, and put the Display widget back with `omarchy bar put omarchy.monitor --section right`. The settings file in `~/.local/state/omarchy-monitor-control/` stays until you delete it.
+If you removed the plugin first, the load block does nothing on its own, but delete both marked blocks from `monitors.lua` by hand. If the Display widget didn't come back, put it on the bar with `omarchy bar put omarchy.monitor --section right`. The settings file in `~/.local/state/omarchy-monitor-control/` stays until you delete it.
 
 ## Development
 

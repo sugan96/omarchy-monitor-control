@@ -7,19 +7,24 @@ Monitor Control now replaces Omarchy's Display widget instead of sitting next to
 ### Added
 
 - Everything from Omarchy's Display panel: the display picker, per-display brightness for laptop backlights, Apple displays and DDC monitors, text size, scale presets, resolution, refresh rate, Mirror or Extend, the layout map with drag and keyboard placement, the rotate menu, keyboard navigation and the brightness OSD.
-- The HDR section appears for the shown display when it reports HDR support, and controls that monitor. Picking another HDR monitor in the display picker moves HDR control to it.
-- README instructions for swapping the plugin in for `omarchy.monitor` on the bar, and back.
+- The manifest marks the plugin as a clone of `omarchy.monitor`. Enabling it takes the Display widget's spot on the bar, and disabling it puts the Display widget back. Omarchy's Display shortcut, Super+Ctrl+D, opens this panel while it's enabled.
+- The HDR section sits right after Brightness, for the shown display when it reports HDR support. Its notes and buttons (Set up, Use this copy, the old `hypr.hdr` warning, and "HDR is on for" another display) show only when they apply.
+- The HDR rows join the panel's keyboard navigation. Enter flips the HDR switch, and `h` / `l` move the SDR sliders in 0.05 steps.
+- IPC target `sugan.monitor-control`, with the Display panel's methods plus `toggleHdr`.
 - A notice in LICENSE for the code taken from Omarchy's Display panel, which is MIT licensed.
 
 ### Changed
 
-- Brightness works on every display Omarchy can set, not only on HDR monitors. It goes through Omarchy's own brightness commands.
-- Resolution, scale, rotation, mirroring and layout use Omarchy's commands and saved choices. On the HDR monitor the refresh rate is still remembered separately for SDR and HDR, and the 10-bit refresh limit still applies.
+- Brightness works on every display Omarchy can set, not only on HDR monitors. It goes through Omarchy's `omarchy-monitor-state` and `omarchy-brightness-display`. The panel re-reads it on open and every 5 seconds while open, and hovering the bar icon re-reads brightness and HDR state.
+- The HDR monitor follows the display picker. Using an HDR control on another HDR-capable display makes it the controlled one, and turning HDR on there turns it off on the old one. The separate monitor-choice row is gone.
+- Omarchy's commands own resolution, scale, rotation and position. The plugin owns only the HDR monitor's refresh rate, at whatever resolution it runs, and its saved rate wins over one set in Omarchy's Display widget or `monitors.lua`.
+- When the resolution changes, the remembered SDR and HDR rates move to the same rate, within 0.5 Hz, at the new resolution, or are cleared if it doesn't have that rate. The panel runs `hdrctl apply` after a resolution change.
+- The 10-bit refresh limit is its own section, shown once setup is done, with Off plus each rate below the fastest. HDR runs the fastest mode at or under it at the current resolution, and replaces a `preferred` mode with that one.
 
 ### Removed
 
-- Auto HDR in fullscreen.
-- The plugin's own ddcutil code, `hdrctl brightness`, and the watch on Omarchy's brightness-key cache file. Omarchy's brightness mechanism does that job now.
+- Auto HDR in fullscreen, and `autoHdr` in `hdrctl state`. An `auto_hdr` line in an old settings file is ignored and dropped on the next save.
+- The plugin's own ddcutil code, `hdrctl brightness`, the `ddcutil` key in `hdrctl status`, and the watch on Omarchy's brightness-key cache file.
 
 ## 0.3.0
 
