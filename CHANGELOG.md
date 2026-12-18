@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0
+
+Monitor Control now replaces Omarchy's Display widget instead of sitting next to it. The panel starts from a copy of Omarchy's Display panel, with the HDR controls added.
+
+### Added
+
+- Everything from Omarchy's Display panel: the display picker, per-display brightness for laptop backlights, Apple displays and DDC monitors, text size, scale presets, resolution, refresh rate, Mirror or Extend, the layout map with drag and keyboard placement, the rotate menu, keyboard navigation and the brightness OSD.
+- The HDR section appears for the shown display when it reports HDR support, and controls that monitor. Picking another HDR monitor in the display picker moves HDR control to it.
+- README instructions for swapping the plugin in for `omarchy.monitor` on the bar, and back.
+- A notice in LICENSE for the code taken from Omarchy's Display panel, which is MIT licensed.
+
+### Changed
+
+- Brightness works on every display Omarchy can set, not only on HDR monitors. It goes through Omarchy's own brightness commands.
+- Resolution, scale, rotation, mirroring and layout use Omarchy's commands and saved choices. On the HDR monitor the refresh rate is still remembered separately for SDR and HDR, and the 10-bit refresh limit still applies.
+
+### Removed
+
+- Auto HDR in fullscreen.
+- The plugin's own ddcutil code, `hdrctl brightness`, and the watch on Omarchy's brightness-key cache file. Omarchy's brightness mechanism does that job now.
+
 ## 0.3.0
 
 First public release.
