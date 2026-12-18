@@ -59,8 +59,9 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    // Icon only; brightness is in the tooltip and the card.
-    text: hdr.hdrOn ? "\u{F1104}" : "\u{F0379}"  // md-monitor-shimmer / md-monitor
+    // Icon only (md-monitor); brightness is in the tooltip and the card.
+    // While HDR is on, "HDR" is written inside the screen (hdrBadge below).
+    text: "\u{F0379}"
     tooltipText: (!hdr.monitor ? strings.t("tooltip.none")
       : (hdr.hdrOn ? strings.t("tooltip.on") : strings.t("tooltip.off")).arg(hdr.monitor.name))
         + (hdr.loaded && !hdr.setupInstalled ? "\n" + strings.t("tooltip.setup") : "")
@@ -80,6 +81,26 @@ BarWidget {
         root.popupOpen = !root.popupOpen
       }
     }
+  }
+
+  // "HDR" inside the monitor glyph's screen. Sized and placed from the glyph
+  // as painted, so it follows the bar's icon size; the screen sits above the
+  // glyph's middle because the stand takes the bottom.
+  Text {
+    id: hdrBadge
+    visible: hdr.hdrOn && button.iconPaintedHeight > 0
+    textFormat: Text.PlainText
+    text: "HDR"  // i18n: ignore (a format name, the same in every language)
+    color: button.foreground
+    font.family: Style.font.family
+    font.bold: true
+    font.pixelSize: Math.max(5, Math.round(button.iconPaintedHeight * 0.26))
+    font.letterSpacing: -0.3
+    renderType: Text.NativeRendering
+    anchors.centerIn: button
+    anchors.horizontalCenterOffset: button.iconCenterErrorX - 0.5
+    anchors.verticalCenterOffset: button.iconCenterErrorY - button.iconPaintedHeight * 0.07
+    scale: button.pressScale
   }
 
 
