@@ -60,7 +60,7 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     // Icon only; brightness is in the tooltip and the card.
-    text: hdr.hdrOn ? "\u{F0D7D}" : "\u{F0D7E}"
+    text: hdr.hdrOn ? "\u{F1104}" : "\u{F0379}"  // md-monitor-shimmer / md-monitor
     tooltipText: (!hdr.monitor ? strings.t("tooltip.none")
       : (hdr.hdrOn ? strings.t("tooltip.on") : strings.t("tooltip.off")).arg(hdr.monitor.name))
         + (hdr.loaded && !hdr.setupInstalled ? "\n" + strings.t("tooltip.setup") : "")
