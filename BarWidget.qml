@@ -925,6 +925,12 @@ Panel {
     onRunningChanged: {
       if (running) return
       root.actionsDone++
+      // A new resolution on the HDR-controlled display: hdrctl moves its
+      // remembered rate and 10-bit pin to it and applies again.
+      var cmd = command || []
+      if (cmd[0] === "omarchy-hyprland-monitor-resolution" && cmd[1] === "--monitor"
+          && hdr.monitor !== null && cmd[2] === hdr.monitor.name)
+        hdr.reapply()
       Qt.callLater(root.runNextAction)
     }
   }

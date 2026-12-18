@@ -78,6 +78,10 @@ Item {
   // Writes the load and apply blocks into hypr/monitors.lua; only ever run
   // from the panel's button.
   function runSetup() { _run(["setup"]) }
+  // After the display panel changed the controlled monitor's resolution:
+  // hdrctl re-fits the remembered rate and the 10-bit pin to it, saves and
+  // re-applies; then the state is read again.
+  function reapply() { if (setupInstalled) _run(["apply"]) }
 
   function _run(args) {
     if (ctl.running) {
@@ -86,7 +90,7 @@ Item {
     }
     _current = args
     ctl.command = [ctlPath].concat(args)
-    if (args[0] === "set" || args[0] === "toggle") settle.restart()
+    if (args[0] === "set" || args[0] === "toggle" || args[0] === "apply") settle.restart()
     ctl.running = true
   }
 
@@ -112,7 +116,11 @@ Item {
       var verb = root._current.length > 0 ? root._current[0] : ""
       var settled = root._settleRead && verb === "state"
       if (settled) root._settleRead = false
-      if (exitCode === 0 && verb === "setup") {
+      if (verb === "apply") {
+        // apply prints nothing to parse; 3 (setup needed) is not an error here.
+        if (exitCode !== 0 && exitCode !== 3) root.lastError = String(err.text || "").trim().slice(0, 200)
+        root._queue = [["state"]].concat(root._queue)
+      } else if (exitCode === 0 && verb === "setup") {
         // setup prints its status, not the whole state: read that next.
         root.lastError = ""
         root._queue = [["state"]].concat(root._queue)
