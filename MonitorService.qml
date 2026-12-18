@@ -7,7 +7,7 @@ import Quickshell.Io
 // so the widget only ever shows what hdrctl reports. Arguments are passed as
 // an argv array, never through a shell.
 //
-// New features: add a key to hdrctl (KEYS, DEFAULTS, validate, state) and to
+// New features: add a key to hdrctl (KEYS, defaults, validate, state) and to
 // monitor-control.lua's add_hdr(), then a control that calls set(key, value).
 Item {
   id: root
@@ -15,7 +15,11 @@ Item {
   readonly property string ctlPath: String(Qt.resolvedUrl("hdrctl")).replace(/^file:\/\//, "")
 
   property var info: null
+  // hdrctl's own message (English, for diagnosis) when a call failed.
   property string lastError: ""
+  // The last change was saved but Hyprland did not take it.
+  property bool applyFailed: false
+  readonly property bool loaded: info !== null
   readonly property bool busy: ctl.running
   readonly property bool ready: monitor !== null
 
@@ -28,27 +32,47 @@ Item {
   // What Hyprland runs the monitor with right now.
   readonly property real liveSdrBrightness: ready && monitor.sdrBrightness !== undefined ? monitor.sdrBrightness : 1
   readonly property real liveSdrSaturation: ready && monitor.sdrSaturation !== undefined ? monitor.sdrSaturation : 1
-  readonly property real hdrMaxRefresh: ready ? info.hdrMaxRefresh : 98
-  readonly property string mode: ready ? info.mode : ""
+  // The fastest rate 10-bit may run at; 0 = no limit.
+  readonly property real hdrMaxRefresh: ready ? Number(info.hdrMaxRefresh) || 0 : 0
+  readonly property bool limited: hdrMaxRefresh > 0
+  readonly property string mode: ready ? String(info.mode || "") : ""
   readonly property bool modeAuto: ready && info.modeAuto
   readonly property var monitor: info && info.monitor ? info.monitor : null
-  readonly property var rates: ready ? info.rates : []
+  readonly property var rates: ready && Array.isArray(info.rates) ? info.rates : []
+  // Connected HDR-capable monitors, each { name, description, selected }.
+  readonly property var monitors: info && Array.isArray(info.monitors) ? info.monitors : []
+  // A monitor was chosen before and is not connected now.
+  readonly property bool savedMissing: loaded && !ready && String(info.output || "") !== ""
+
+  // The Hyprland side (hdrctl status): whether monitors.lua loads the module.
+  readonly property var setup: info && info.setup ? info.setup : null
+  readonly property bool setupInstalled: setup !== null && setup.installed === true
+  readonly property bool setupCurrent: setupInstalled && setup.current === true
+  readonly property bool canSetup: setup !== null && setup.canSetup === true
+  // "", "no-lua-config", "no-monitors-lua" or "unsafe-path".
+  readonly property string setupReason: setup ? String(setup.reason || "") : ""
+  readonly property bool legacyModule: setup !== null && setup.legacyHdrModule === true
 
   // Calls made while one runs wait here, in order; the last word wins anyway
   // since each one is applied in full.
   property var _queue: []
+  property var _current: []
 
   function refresh() { _run(["state"]) }
   function toggle() { _run(["toggle"]) }
   function set(key, value) { _run(["set", String(key), String(value)]) }
+  // Writes the load and apply blocks into hypr/monitors.lua; only ever run
+  // from the card's button.
+  function runSetup() { _run(["setup"]) }
 
   function _run(args) {
     if (ctl.running) {
       _queue = _queue.concat([args])
       return
     }
+    _current = args
     ctl.command = [ctlPath].concat(args)
-    if (args[0] !== "state") settle.restart()
+    if (args[0] === "set" || args[0] === "toggle") settle.restart()
     ctl.running = true
   }
 
@@ -60,25 +84,6 @@ Item {
     onTriggered: if (ctl.running) restart(); else root.refresh()
   }
 
-  // The brightness keys run omarchy-brightness-display, which rewrites this
-  // cache file on every step it applies. Re-read the level once the keys go
-  // quiet, so the bar follows them.
-  FileView {
-    path: root.monitor
-      ? (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/omarchy-brightness-display-ddc/"
-        + String(root.monitor.name).replace(/[^A-Za-z0-9_.-]/g, "_") + ".bus"
-      : ""
-    watchChanges: true
-    printErrors: false
-    onFileChanged: { reload(); keyRead.restart() }
-  }
-
-  Timer {
-    id: keyRead
-    interval: 500
-    onTriggered: root.refreshBrightness()
-  }
-
   Process {
     id: ctl
     running: false
@@ -86,10 +91,19 @@ Item {
     stdout: StdioCollector { id: out; waitForEnd: true }
     stderr: StdioCollector { id: err; waitForEnd: true }
     onExited: function(exitCode) {
-      if (exitCode === 0) {
+      var verb = root._current.length > 0 ? root._current[0] : ""
+      if (exitCode === 0 && verb === "setup") {
+        // setup prints its status, not the whole state: read that next.
+        root.lastError = ""
+        root._queue = [["state"]].concat(root._queue)
+      } else if (exitCode === 0) {
         try {
-          root.info = JSON.parse(String(out.text || ""))
-          root.lastError = ""
+          var parsed = JSON.parse(String(out.text || ""))
+          if (parsed && typeof parsed === "object") {
+            root.info = parsed
+            root.lastError = ""
+            if (verb === "set" || verb === "toggle") root.applyFailed = parsed.applied === "failed"
+          }
         } catch (e) {
           root.lastError = "hdrctl returned bad JSON"  // i18n: ignore
         }
@@ -104,12 +118,37 @@ Item {
     }
   }
 
+  // The brightness keys run omarchy-brightness-display, which rewrites this
+  // cache file on every step it applies. Re-read the level once the keys go
+  // quiet, so the bar follows them. The file is Omarchy's own and may not be
+  // there (another Omarchy version, no DDC monitor): then nothing is watched,
+  // quietly, and the card still re-reads on open and on hover.
+  readonly property string _runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || ""
+  FileView {
+    path: root.monitor && root._runtimeDir !== ""
+      ? root._runtimeDir + "/omarchy-brightness-display-ddc/"
+        + String(root.monitor.name).replace(/[^A-Za-z0-9_.-]/g, "_") + ".bus"
+      : ""
+    watchChanges: path !== ""
+    printErrors: false
+    onFileChanged: { reload(); keyRead.restart() }
+  }
+
+  Timer {
+    id: keyRead
+    interval: 500
+    onTriggered: root.refreshBrightness()
+  }
+
   // --- Monitor brightness (DDC/CI, `hdrctl brightness`) ---------------------
   // A process of its own: a DDC read takes a fraction of a second and should
   // never hold up an HDR switch. While one call runs, later ones collapse into
   // a single pending target, so a burst of scroll steps sends only the last.
 
   property bool brightnessAvailable: false
+  // Why it isn't: "no-ddcutil", "no-monitor", "no-ddc", or "error" with the
+  // message in brightnessReason.
+  property string brightnessCode: ""
   property string brightnessReason: ""
   property int brightness: -1
   property int brightnessMax: 100
@@ -154,15 +193,24 @@ Item {
         try {
           var b = JSON.parse(String(ddcOut.text || ""))
           root.brightnessAvailable = b.available === true
-          root.brightnessReason = b.available ? "" : String(b.reason || "").slice(0, 200)
+          // A refused write's message stays up through the read that follows
+          // it, until the next write goes through.
+          var wrote = ddc.command.length > 2
+          if (!b.available || wrote || root.brightnessCode !== "error") {
+            root.brightnessCode = b.available ? "" : String(b.code || "error").slice(0, 40)
+            root.brightnessReason = b.available ? "" : String(b.reason || "").slice(0, 200)
+          }
           if (b.available) {
             root.brightnessMax = Math.max(1, b.max | 0)
             if (!waiting) root.brightness = b.value | 0
           }
         } catch (e) {
+          root.brightnessCode = "error"
           root.brightnessReason = "hdrctl returned bad JSON"  // i18n: ignore
         }
       } else {
+        // A refused write: say why, and keep the slider usable.
+        root.brightnessCode = "error"
         root.brightnessReason = String(ddcErr.text || "").trim().slice(0, 200)
         if (!waiting) root._brightnessReadPending = true  // show the real value again
       }

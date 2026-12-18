@@ -3,7 +3,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// HDR switch for the bar. Left click opens the settings card, right click
+// Monitor Control for the bar. Left click opens the settings card, right click
 // switches HDR on or off. The work is done by MonitorService (./hdrctl), which
 // writes the settings that hypr/monitor-control.lua applies.
 BarWidget {
@@ -16,6 +16,7 @@ BarWidget {
   function close() { popupOpen = false }
 
   readonly property color textColor: Commons.Color.popups.text
+  readonly property color urgentColor: Commons.Color.urgent !== undefined ? Commons.Color.urgent : textColor
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -30,16 +31,41 @@ BarWidget {
   // One scroll notch steps brightness by 5%.
   readonly property int brightnessStep: Math.max(1, Math.round(hdr.brightnessMax * 0.05))
 
+  // HDR controls need the module loaded from hypr/monitors.lua.
+  readonly property bool controlsShown: hdr.ready && hdr.setupInstalled
+
+  // Why brightness can't be set, in the user's language when hdrctl said why.
+  readonly property string brightnessMessage: {
+    switch (hdr.brightnessCode) {
+    case "": return ""
+    case "no-ddcutil": return strings.t("brightness.noDdcutil")
+    case "no-ddc": return strings.t("brightness.noDdc")
+    case "no-monitor": return strings.t("brightness.noMonitor")
+    default: return hdr.brightnessReason !== "" ? hdr.brightnessReason : strings.t("brightness.failed")
+    }
+  }
+
+  readonly property string setupMessage: {
+    if (!hdr.setup || hdr.setupInstalled) return ""
+    switch (hdr.setupReason) {
+    case "no-lua-config": return strings.t("setup.noLua")
+    case "no-monitors-lua": return strings.t("setup.noMonitorsLua").arg(String(hdr.setup.monitorsLua || ""))
+    case "unsafe-path": return strings.t("setup.unsafePath")
+    default: return strings.t("setup.needed")
+    }
+  }
+
   WidgetButton {
     id: button
     anchors.fill: parent
     bar: root.bar
     // Icon only; brightness is in the tooltip and the card.
     text: hdr.hdrOn ? "\u{F0D7D}" : "\u{F0D7E}"
-    tooltipText: !hdr.monitor ? strings.t("tooltip.none")
-      : (hdr.hdrOn ? strings.t("tooltip.on") : strings.t("tooltip.off")).arg(hdr.monitor.name)
+    tooltipText: (!hdr.monitor ? strings.t("tooltip.none")
+      : (hdr.hdrOn ? strings.t("tooltip.on") : strings.t("tooltip.off")).arg(hdr.monitor.name))
+        + (hdr.loaded && !hdr.setupInstalled ? "\n" + strings.t("tooltip.setup") : "")
         + (hdr.brightnessAvailable ? "\n" + strings.t("tooltip.brightness").arg(root.brightnessText) : "")
-        + "\n" + strings.t("tooltip.hint")
+        + "\n" + (root.controlsShown ? strings.t("tooltip.hint") : strings.t("tooltip.hintOpen"))
         + (hdr.brightnessAvailable ? "\n" + strings.t("tooltip.scroll") : "")
 
     // Hovering re-reads brightness, to catch changes made on the monitor.
@@ -48,13 +74,14 @@ BarWidget {
       hdr.stepBrightness(delta > 0 ? root.brightnessStep : -root.brightnessStep)
     }
     onPressed: function(mouseButton) {
-      if (mouseButton === Qt.RightButton) {
-        if (hdr.ready) hdr.toggle()
+      if (mouseButton === Qt.RightButton && root.controlsShown) {
+        hdr.toggle()
       } else {
         root.popupOpen = !root.popupOpen
       }
     }
   }
+
 
   component Label: Text {
     textFormat: Text.PlainText
@@ -171,6 +198,36 @@ BarWidget {
     }
   }
 
+
+  // A row of chips for a list that can be long. A ButtonGroup is one row and
+  // can't wrap, and a row wider than the card draws its last chip, and that
+  // chip's hover ring, over the card's edge. So the chips are kept small, and
+  // if they still don't fit, the last ones (the slowest rates) are dropped
+  // until they do.
+  component RateChips: ButtonGroup {
+    id: group
+    property var chips: []
+    property int maxChips: 99
+    readonly property real available: parent ? parent.width : 0
+    signal picked(string value)
+
+    options: chips.slice(0, Math.max(2, maxChips))
+    foreground: root.textColor
+    fontSize: Style.font.caption
+    spacing: Style.spacing.sm
+    onChanged: function(v) { if (v !== group.value) group.picked(v) }
+
+    // Only ever shrinks while laid out, so it settles; a new list or a new
+    // width starts over from all of them.
+    function refit() {
+      if (available > 0 && implicitWidth > available && options.length > 2)
+        maxChips = options.length - 1
+    }
+    onImplicitWidthChanged: Qt.callLater(refit)
+    onChipsChanged: maxChips = 99
+    onAvailableChanged: maxChips = 99
+  }
+
   PopupCard {
     id: popup
     anchorItem: root
@@ -198,7 +255,9 @@ BarWidget {
         }
         Detail {
           width: parent.width
-          text: !hdr.monitor ? strings.t("noMonitor")
+          text: !hdr.loaded ? strings.t("loading")
+            : hdr.savedMissing ? strings.t("savedMissing")
+            : !hdr.monitor ? strings.t("noMonitor")
             : hdr.busy ? strings.t("busy")
             : strings.t("status")
                 .arg(hdr.monitor.name)
@@ -207,16 +266,78 @@ BarWidget {
         }
         Detail {
           width: parent.width
-          text: hdr.lastError
+          text: hdr.applyFailed ? strings.t("applyFailed") : hdr.lastError
           visible: text !== ""
-          color: Commons.Color.urgent !== undefined ? Commons.Color.urgent : root.textColor
+          color: root.urgentColor
           opacity: 1
         }
       }
 
+      // Which monitor to control, when there is a choice to make.
+      Column {
+        visible: hdr.monitors.length > 1 || (hdr.savedMissing && hdr.monitors.length > 0)
+        width: parent.width
+        spacing: Style.space(6)
+
+        Label { width: parent.width; text: strings.t("monitor") }
+
+        ButtonGroup {
+          options: hdr.monitors.map(function(m) {
+            return { value: String(m.description), label: String(m.name), tooltip: String(m.description) }
+          })
+          value: hdr.monitor ? String(hdr.monitor.description) : ""
+          foreground: root.textColor
+          fontSize: Style.font.caption
+          spacing: Style.spacing.sm
+          onChanged: function(v) { if (!hdr.monitor || v !== hdr.monitor.description) hdr.set("output", v) }
+        }
+      }
+
+      // The Hyprland side isn't set up: say so, and offer to do it. Nothing
+      // edits the config until the button is pressed.
+      Column {
+        visible: hdr.loaded && !hdr.setupInstalled && hdr.monitors.length > 0
+        width: parent.width
+        spacing: Style.space(6)
+
+        PanelSeparator { width: parent.width; foreground: root.textColor }
+        Label { width: parent.width; text: strings.t("setup.title") }
+        Detail { width: parent.width; text: root.setupMessage }
+        Button {
+          visible: hdr.canSetup
+          text: hdr.busy ? strings.t("busy") : strings.t("setup.button")
+          tooltipText: strings.t("setup.tooltip")
+          bordered: true
+          enabled: !hdr.busy
+          foreground: root.textColor
+          fontSize: Style.font.caption
+          onClicked: hdr.runSetup()
+        }
+      }
+
+      // Set up from another copy of the plugin, or beside the hand-made
+      // hypr.hdr setup this plugin started as.
+      Detail {
+        width: parent.width
+        visible: text !== ""
+        text: hdr.legacyModule ? strings.t("setup.legacy")
+          : hdr.setupInstalled && !hdr.setupCurrent ? strings.t("setup.otherCopy")
+          : ""
+      }
+      Button {
+        visible: hdr.setupInstalled && !hdr.setupCurrent && hdr.canSetup
+        text: strings.t("setup.repoint")
+        bordered: true
+        enabled: !hdr.busy
+        foreground: root.textColor
+        fontSize: Style.font.caption
+        onClicked: hdr.runSetup()
+      }
+
       PanelSeparator { width: parent.width; foreground: root.textColor; visible: hdr.ready }
 
-      // The monitor's own backlight, over DDC/CI.
+      // The monitor's own backlight, over DDC/CI. Works without the Hyprland
+      // side, so it shows whenever there is a monitor.
       Column {
         visible: hdr.ready
         width: parent.width
@@ -240,15 +361,15 @@ BarWidget {
         }
         Detail {
           width: parent.width
-          visible: hdr.brightnessReason !== ""
-          text: hdr.brightnessReason !== "" ? hdr.brightnessReason : ""
+          visible: text !== ""
+          text: root.brightnessMessage
         }
       }
 
-      PanelSeparator { width: parent.width; foreground: root.textColor; visible: hdr.ready }
+      PanelSeparator { width: parent.width; foreground: root.textColor; visible: root.controlsShown }
 
       SwitchRow {
-        visible: hdr.ready
+        visible: root.controlsShown
         label: strings.t("hdr")
         detail: strings.t("hdr.detail")
         checked: hdr.hdrOn
@@ -256,22 +377,23 @@ BarWidget {
       }
 
       SwitchRow {
-        visible: hdr.ready
+        visible: root.controlsShown
         label: strings.t("autoHdr")
         detail: strings.t("autoHdr.detail")
         checked: hdr.autoHdr
         onToggled: hdr.set("auto_hdr", hdr.autoHdr ? 0 : 1)
       }
 
-      PanelSeparator { width: parent.width; foreground: root.textColor; visible: hdr.ready }
+      PanelSeparator { width: parent.width; foreground: root.textColor; visible: root.controlsShown }
 
       Column {
-        visible: hdr.ready
+        visible: root.controlsShown
         width: parent.width
         spacing: Style.space(8)
 
-        // Live values. Outside HDR hdr.lua holds both at 1.0, so the sliders
-        // are greyed out there and the saved HDR values are named below.
+        // Live values. Outside HDR monitor-control.lua holds both at 1.0, so
+        // the sliders are greyed out there and the saved HDR values are named
+        // below.
         SliderRow {
           label: strings.t("sdrBrightness")
           minimum: 0.5
@@ -299,12 +421,12 @@ BarWidget {
         }
       }
 
-      PanelSeparator { width: parent.width; foreground: root.textColor; visible: hdr.ready }
+      PanelSeparator { width: parent.width; foreground: root.textColor; visible: root.controlsShown }
 
       // Refresh rate: one chip per whole rate at the current resolution, from
-      // 48 Hz up; while 10-bit is on, only the rates the connection carries.
+      // 48 Hz up; while 10-bit is on under a limit, only the rates under it.
       Column {
-        visible: hdr.ready
+        visible: root.controlsShown
         width: parent.width
         spacing: Style.space(6)
 
@@ -319,56 +441,69 @@ BarWidget {
             : strings.t("refresh.unit").arg(strings.t("refresh"))
         }
 
-        // A ButtonGroup is one row and can't wrap, and a row wider than the
-        // card draws its last chip, and that chip's hover ring, over the
-        // card's edge. So the chips are kept small, and if they still don't
-        // fit, the slowest rates are dropped until they do.
-        ButtonGroup {
-          id: rateGroup
-
-          property int maxChips: 99
-          readonly property real available: parent ? parent.width : 0
-
-          readonly property var allChips: {
+        RateChips {
+          chips: {
             var seen = {}
             var list = [{ value: "", label: strings.t("refresh.auto") }]
             for (var i = 0; i < hdr.rates.length; i++) {
               var r = hdr.rates[i]  // fastest first
               var whole = Math.round(r.rate)
               if (whole < 48 || seen[whole]) continue
-              if (hdr.tenBit && r.rate > hdr.hdrMaxRefresh + 0.5) continue
+              if (hdr.tenBit && hdr.limited && r.rate > hdr.hdrMaxRefresh + 0.5) continue
               seen[whole] = true
               list.push({
-                value: r.mode,
+                value: String(r.mode),
                 label: Commons.I18n.formatNumber(whole, 0),
                 tooltip: strings.t("refresh.hz").arg(Commons.I18n.formatNumber(whole, 0))
               })
             }
             return list
           }
-
-          options: allChips.slice(0, Math.max(2, maxChips))
           value: hdr.modeAuto ? "" : hdr.mode
-          foreground: root.textColor
-          fontSize: Style.font.caption
-          spacing: Style.spacing.sm
-          onChanged: function(v) { hdr.set("mode", v) }
-
-          // Only ever shrinks while laid out, so it settles; a new list of
-          // rates or a new width starts over from all of them.
-          function refit() {
-            if (available > 0 && implicitWidth > available && options.length > 2)
-              maxChips = options.length - 1
-          }
-          onImplicitWidthChanged: Qt.callLater(refit)
-          onAllChipsChanged: maxChips = 99
-          onAvailableChanged: maxChips = 99
+          onPicked: function(v) { hdr.set("mode", v) }
         }
 
         Detail {
           width: parent.width
-          visible: hdr.tenBit
+          visible: hdr.tenBit && hdr.limited
           text: strings.t("refresh.limited").arg(Commons.I18n.formatNumber(hdr.hdrMaxRefresh, 0))
+        }
+      }
+
+      // The fastest rate 10-bit may run at. Some connections (a 4K monitor on
+      // DisplayPort 1.4 without DSC) can't carry 10-bit at the top rates, and
+      // the monitor goes blank or falls back; off by default.
+      Column {
+        visible: root.controlsShown
+        width: parent.width
+        spacing: Style.space(6)
+
+        Label { width: parent.width; text: strings.t("limit") }
+
+        RateChips {
+          chips: {
+            var seen = {}
+            var list = [{ value: "0", label: strings.t("limit.off") }]
+            // The fastest rate is the same as no limit, so it is left out.
+            for (var i = 1; i < hdr.rates.length; i++) {
+              var whole = Math.round(hdr.rates[i].rate)
+              if (whole < 48 || seen[whole] || whole >= Math.round(hdr.rates[0].rate)) continue
+              seen[whole] = true
+              list.push({
+                value: String(whole),
+                label: Commons.I18n.formatNumber(whole, 0),
+                tooltip: strings.t("refresh.hz").arg(Commons.I18n.formatNumber(whole, 0))
+              })
+            }
+            return list
+          }
+          value: hdr.limited ? String(Math.round(hdr.hdrMaxRefresh)) : "0"
+          onPicked: function(v) { hdr.set("hdr_max_refresh", v) }
+        }
+
+        Detail {
+          width: parent.width
+          text: strings.t("limit.detail")
         }
       }
     }

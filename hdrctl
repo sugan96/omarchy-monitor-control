@@ -35,7 +35,10 @@ STATE_DIR="$STATE_HOME/omarchy-monitor-control"
 STATE="$STATE_DIR/settings"
 # Where version 0.2 (sugan.hdr) kept its settings; copied once, never removed.
 OLD_STATE="$STATE_HOME/sugan-hdr/settings"
-BUS_FILE="$STATE_DIR/ddc-bus"
+# A cache, so it lives with the session (and reading brightness writes
+# nothing that outlasts it).
+CACHE_DIR="${XDG_RUNTIME_DIR:-$STATE_DIR}/omarchy-monitor-control"
+BUS_FILE="$CACHE_DIR/ddc-bus"
 
 HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 MONITORS_LUA="$HYPR_DIR/monitors.lua"
@@ -58,6 +61,8 @@ declare -A S=(
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 # Copy the settings of the plugin's earlier identity once, if there are none.
+# Only commands that write do this (set, toggle, setup); the others read the
+# old file in its place, so looking at the card changes nothing on disk.
 migrate() {
   [[ -e $STATE || ! -f $OLD_STATE ]] && return 0
   mkdir -p "$STATE_DIR"
@@ -65,12 +70,14 @@ migrate() {
 }
 
 load() {
-  [[ -f $STATE ]] || return 0
+  local file=$STATE
+  [[ -f $file ]] || file=$OLD_STATE
+  [[ -f $file ]] || return 0
   local line k
   while IFS= read -r line || [[ -n $line ]]; do
     k=${line%%=*}
     [[ $k =~ ^[a-z_]+$ && -v S[$k] ]] && S[$k]=${line#*=}
-  done <"$STATE"
+  done <"$file"
   # A value the file was edited into: back to its default, so nothing below
   # works from something it can't parse.
   [[ ${S[enabled]} =~ ^[01]$ ]] || S[enabled]=0
@@ -476,7 +483,7 @@ ddc_bus() {
     /I2C bus:/ { split($NF, p, "-"); bus = p[length(p)] }
     /DRM connector:/ { c = $NF; sub(/^card[0-9]+-/, "", c); if (c == want) { print bus; exit } }') || true
   if [[ $bus =~ ^[0-9]+$ ]]; then
-    mkdir -p "$STATE_DIR"
+    mkdir -p "$CACHE_DIR"
     printf '%s %s\n' "$bus" "$name" >"$BUS_FILE"
     printf '%s' "$bus"
   fi
@@ -540,12 +547,11 @@ shift || true
 
 case $cmd in
   status) status_json; exit 0 ;;
-  setup) setup; exit 0 ;;
+  setup) migrate; setup; exit 0 ;;
   unsetup) unsetup; exit 0 ;;
   -h | --help | help) echo "$usage"; exit 0 ;;
 esac
 
-migrate
 load
 seed_slots
 [[ $cmd == apply ]] || read_monitors
@@ -568,6 +574,7 @@ case $cmd in
     brightness "$@"
     ;;
   toggle | set)
+    migrate
     autodetect
     [[ -n ${S[output]} ]] || die "No HDR-capable monitor found"
     mon=$(target)
