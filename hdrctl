@@ -49,8 +49,6 @@ MODULE="$PLUGIN_DIR/hypr/monitor-control.lua"
 STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
 STATE_DIR="$STATE_HOME/omarchy-monitor-control"
 STATE="$STATE_DIR/settings"
-# Where version 0.2 (sugan.hdr) kept its settings; copied once, never removed.
-OLD_STATE="$STATE_HOME/sugan-hdr/settings"
 
 HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 MONITORS_LUA="$HYPR_DIR/monitors.lua"
@@ -76,18 +74,9 @@ declare -A S=(
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
-# Copy the settings of the plugin's earlier identity once, if there are none.
-# Only commands that write do this (set, toggle, setup); the others read the
-# old file in its place, so looking at the card changes nothing on disk.
-migrate() {
-  [[ -e $STATE || ! -f $OLD_STATE ]] && return 0
-  mkdir -p "$STATE_DIR"
-  cp -p -- "$OLD_STATE" "$STATE" 2>/dev/null || true
-}
 
 load() {
   local file=$STATE
-  [[ -f $file ]] || file=$OLD_STATE
   [[ -f $file ]] || return 0
   local line k
   while IFS= read -r line || [[ -n $line ]]; do
@@ -370,7 +359,7 @@ installed_module() {
 }
 
 status_json() {
-  local file="" exists=false lua=false installed=false current=false legacy=false
+  local file="" exists=false lua=false installed=false current=false
   local module_in="" reason=""
   [[ -f $HYPR_DIR/hyprland.lua ]] && lua=true
   if [[ -f $MONITORS_LUA ]]; then
@@ -382,15 +371,13 @@ status_json() {
       module_in=$(installed_module "$file")
       [[ $module_in == "$MODULE" ]] && current=true
     fi
-    # The hand-made setup this plugin started as: a require of hypr.hdr.
-    grep -Eq '^[^-]*require\(["'\'']hypr\.hdr["'\'']\)' "$file" && legacy=true
   fi
   if [[ $lua == false ]]; then reason="no-lua-config"
   elif [[ $exists == false ]]; then reason="no-monitors-lua"
   elif ! safe_module_path; then reason="unsafe-path"
   fi
   jq -n --argjson installed "$installed" --argjson current "$current" \
-    --argjson lua "$lua" --argjson exists "$exists" --argjson legacy "$legacy" \
+    --argjson lua "$lua" --argjson exists "$exists" \
     --arg module "$MODULE" --arg moduleIn "$module_in" \
     --arg monitorsLua "$MONITORS_LUA" --arg reason "$reason" '
     {
@@ -401,7 +388,6 @@ status_json() {
       monitorsLuaExists: $exists,
       module: $module,
       installedModule: $moduleIn,
-      legacyHdrModule: $legacy,
       canSetup: ($reason == ""),
       reason: $reason
     }'
@@ -647,7 +633,7 @@ shift || true
 
 case $cmd in
   status) status_json; exit 0 ;;
-  setup) migrate; setup; exit 0 ;;
+  setup) setup; exit 0 ;;
   unsetup) unsetup; exit 0 ;;
   -h | --help | help) echo "$usage"; exit 0 ;;
 esac
@@ -675,7 +661,6 @@ case $cmd in
       if [[ -n $mon ]]; then
         before=$(serialized)
         if fit_mode "$mon" && [[ $(serialized) != "$before" ]]; then
-          migrate
           save
         fi
       fi
@@ -687,7 +672,6 @@ case $cmd in
     esac
     ;;
   toggle | set)
-    migrate
     autodetect
     [[ -n ${S[output]} ]] || die "No HDR-capable monitor found"
     mon=$(target)

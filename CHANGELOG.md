@@ -12,6 +12,10 @@
 - The bar icon and the panel follow HDR changes made outside the panel, such as `hdrctl toggle` from a keybinding.
 - After a change, the panel shows the refresh rate Hyprland ends up running, not the one it ran a moment before.
 
+### Removed
+
+- Moving settings over from the plugin's first version (`sugan.hdr`, settings in `~/.local/state/sugan-hdr`), and the warning about a hand-made `require("hypr.hdr")` setup in `monitors.lua`. `hdrctl status` no longer reports `legacyHdrModule`.
+
 ## 0.4.0
 
 Monitor Control now replaces Omarchy's Display widget instead of sitting next to it. The panel starts from a copy of Omarchy's Display panel, with the HDR controls added.

@@ -24,7 +24,6 @@ Sections that don't apply to the shown display are hidden. An SDR monitor has no
 - **HDR.** A heading with the HDR switch on the right. The switch runs the monitor at 10-bit with Hyprland's `hdr` color management. A note and a button show up under it only when needed:
   - **Set up**, when the Hyprland side isn't installed yet. See [Set up HDR](#set-up-hdr).
   - **Use this copy**, when `monitors.lua` loads the module from another copy of the plugin.
-  - A warning, when the old hand-made `require("hypr.hdr")` setup is still loaded.
   - "HDR is on for" another display, when that display holds HDR. Turning HDR on here turns it off there.
 
   Under that are the **SDR brightness** and **SDR saturation** sliders, which set how normal, non-HDR windows look while HDR is on. They show the values Hyprland runs with now. Outside HDR the plugin holds both at 1.0 so colors stay accurate, greys the sliders out, and names the saved HDR values in one line.
@@ -80,7 +79,7 @@ omarchy-shell sugan.monitor-control toggleHdr
 ## Install
 
 ```sh
-omarchy plugin add https://github.com/OWNER/omarchy-monitor-control --enable
+omarchy plugin add https://github.com/sugan96/omarchy-monitor-control --enable
 ```
 
 The plugin is marked as a clone of Omarchy's Display widget, so enabling it swaps it in. It takes the Display widget's spot on the bar and keeps that entry's settings. If the Display widget isn't on your bar, it goes in the right section. If you added it without `--enable`, enable it now:
@@ -149,8 +148,6 @@ If the plugin folder is deleted, the load block finds no file and does nothing, 
 Keep the apply block last in the file. If you add monitor rules later, put them above it.
 
 The module wraps `hl.monitor`. Every rule your config sends for the controlled monitor gets the HDR fields added: `bitdepth`, `cm`, `sdrbrightness`, `sdrsaturation`, and the saved SDR or HDR refresh rate at the rule's resolution. While HDR is on with a 10-bit limit, a rule asking for `preferred` gets the fastest mode under the limit instead. The apply block then sends the monitor's full rule once. Rules from Omarchy's monitor commands and from `hyprctl eval` go through the same wrapper, so a scale, resolution or rotation change from the panel keeps HDR on, and a refresh rate set there for the HDR monitor gives way to the plugin's saved one. On Apple Silicon Macs, Omarchy's `wide-gamut.lua` wraps `hl.monitor` too. This module wraps around it and passes an explicit `cm` on every rule so the two agree. That path hasn't been tested on a Mac.
-
-If you set up HDR by hand before with a `require("hypr.hdr")` module, take out its require and apply lines. `hdrctl status` reports it as `"legacyHdrModule": true`, and the panel shows a note until it's gone.
 
 To undo setup:
 

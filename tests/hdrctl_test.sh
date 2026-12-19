@@ -1,5 +1,4 @@
-# hdrctl: state, settings, remembered modes, resolution changes, migration,
-# apply.
+# hdrctl: state, settings, remembered modes, resolution changes and apply.
 # Sourced by run.sh; setup and unsetup are in setup_test.sh.
 
 TWO_HDR="$FIXTURES/hyprctl-monitors-two-hdr.json"
@@ -469,70 +468,6 @@ test_apply_reconciles() {
   eq "a second apply writes nothing" "$before" "$(snapshot)"
 }
 t "apply brings a stale mode up to date before applying" test_apply_reconciles
-
-# --- migration ------------------------------------------------------------------
-
-section "hdrctl: migration from sugan-hdr"
-
-old_settings() {
-  mkdir -p "$XDG_STATE_HOME/sugan-hdr"
-  printf '%s\n' "output=$GIGA" enabled=1 sdrbrightness=1.4 sdrsaturation=1.2 "mode=$M98" >"$XDG_STATE_HOME/sugan-hdr/settings"
-  cp -p "$XDG_STATE_HOME/sugan-hdr/settings" "$SANDBOX/old.orig"
-}
-
-test_migration_read_only() {
-  old_settings
-  run state
-  rc_is "state" 0
-  jqeq "state reads the old file" '[.enabled, .sdrBrightness, .sdrSaturation, .mode, .modeHdr]' "[true,1.4,1.2,\"$M98\",\"$M98\"]"
-  run status
-  rc_is "status" 0
-  run apply
-  rc_is "apply (not set up)" 3
-  run unsetup
-  rc_is "unsetup (nothing to do)" 0
-  ok "no new state dir from read-only commands" test ! -e "$XDG_STATE_HOME/omarchy-monitor-control"
-  same_file "old file untouched" "$SANDBOX/old.orig" "$XDG_STATE_HOME/sugan-hdr/settings"
-}
-t "read-only commands read the old settings and create nothing" test_migration_read_only
-
-test_migration_on_set() {
-  old_settings
-  run set sdrsaturation 1.3
-  rc_is "set" 0
-  jqeq "old values carried over" '[.enabled, .sdrBrightness, .sdrSaturation, .mode]' "[true,1.4,1.3,\"$M98\"]"
-  ok "new file written" test -f "$(settings_file)"
-  same_file "old file kept, unchanged" "$SANDBOX/old.orig" "$XDG_STATE_HOME/sugan-hdr/settings"
-  # Copied once: a later change to the old file is not picked up again.
-  printf '%s\n' "output=$GIGA" enabled=0 sdrbrightness=0.7 >"$XDG_STATE_HOME/sugan-hdr/settings"
-  run set hdr_max_refresh 120
-  jqeq "new file wins" '[.enabled, .sdrBrightness, .sdrSaturation, .hdrMaxRefresh]' '[true,1.4,1.3,120]'
-  ok "old file still there" test -f "$XDG_STATE_HOME/sugan-hdr/settings"
-}
-t "set copies the old settings once and keeps the old file" test_migration_on_set
-
-test_migration_on_toggle_and_setup() {
-  old_settings
-  run toggle
-  rc_is "toggle" 0
-  jqeq "toggled from the old state" '.enabled' false
-  same_file "old file unchanged" "$SANDBOX/old.orig" "$XDG_STATE_HOME/sugan-hdr/settings"
-  rm -rf "$XDG_STATE_HOME/omarchy-monitor-control"
-  make_hypr
-  run setup
-  rc_is "setup" 0
-  ok "setup migrates too" test -f "$(settings_file)"
-  same_file "setup's copy is the old file" "$SANDBOX/old.orig" "$(settings_file)"
-}
-t "toggle and setup migrate too" test_migration_on_toggle_and_setup
-
-test_migration_existing_new() {
-  old_settings
-  write_settings "output=$GIGA" enabled=0 sdrbrightness=0.8
-  run set hdr_max_refresh 0
-  jqeq "an existing new file is never overwritten" '[.enabled, .sdrBrightness]' '[false,0.8]'
-}
-t "migration leaves an existing new file alone" test_migration_existing_new
 
 # --- apply -----------------------------------------------------------------
 

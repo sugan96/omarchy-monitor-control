@@ -46,7 +46,6 @@ Item {
   readonly property bool canSetup: setup !== null && setup.canSetup === true
   // "", "no-lua-config", "no-monitors-lua" or "unsafe-path".
   readonly property string setupReason: setup ? String(setup.reason || "") : ""
-  readonly property bool legacyModule: setup !== null && setup.legacyHdrModule === true
 
   // The HDR-capable monitor on a connector, or null.
   function hdrMonitor(name) {

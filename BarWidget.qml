@@ -192,7 +192,6 @@ Panel {
       default: return strings.t("setup.needed")
       }
     }
-    if (hdr.legacyModule) return strings.t("setup.legacy")
     if (!hdr.setupCurrent) return strings.t("setup.otherCopy")
     return ""
   }

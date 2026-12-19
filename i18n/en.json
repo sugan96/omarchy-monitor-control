@@ -39,6 +39,5 @@
   "setup.noLua": "HDR needs Hyprland's Lua config (hypr/hyprland.lua), which this system doesn't use.",
   "setup.noMonitorsLua": "HDR needs %1, which doesn't exist.",
   "setup.unsafePath": "This plugin's folder has characters that can't be written into the Hyprland config safely. Install it under ~/.config/omarchy/plugins.",
-  "setup.otherCopy": "hypr/monitors.lua loads this module from another copy of the plugin.",
-  "setup.legacy": "hypr/monitors.lua also loads hypr.hdr, the hand-made setup this plugin replaces. Take out its require and apply lines."
+  "setup.otherCopy": "hypr/monitors.lua loads this module from another copy of the plugin."
 }

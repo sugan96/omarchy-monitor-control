@@ -41,7 +41,7 @@ test_setup_template() {
   jqeq "status before" '[.installed, .current, .luaConfig, .monitorsLuaExists, .canSetup, .reason]' '[false,false,true,true,true,""]'
   run setup
   rc_is "setup" 0
-  jqeq "status after" '[.installed, .current, .installedModule == .module, .legacyHdrModule]' '[true,true,true,false]'
+  jqeq "status after" '[.installed, .current, .installedModule == .module]' '[true,true,true]'
   check_installed "$f"
   contains "the original is kept between the blocks" "$(<"$SANDBOX/orig")" "$(<"$f")"
   local b; b=$(backups "$f")
@@ -218,16 +218,6 @@ test_setup_repoint() {
 }
 t "setup re-points blocks installed by another copy" test_setup_repoint
 
-test_status_legacy() {
-  make_hypr
-  printf '%s\n' "$RULES_LUA" 'require("hypr.hdr")' >"$(mlua)"
-  run status
-  jqeq "require of hypr.hdr is reported" .legacyHdrModule true
-  printf '%s\n' "$RULES_LUA" "-- require('hypr.hdr')" >"$(mlua)"
-  run status
-  jqeq "a commented-out one is not" .legacyHdrModule false
-}
-t "status reports the hand-made hypr.hdr setup" test_status_legacy
 
 test_setup_lua_runs() {
   [[ -n $LUA ]] || { echo "    (no lua: only the shape is checked)"; return; }
