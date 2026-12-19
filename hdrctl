@@ -91,7 +91,7 @@ load() {
   [[ ${S[mode_auto]} =~ ^[01]$ ]] || S[mode_auto]=0
   [[ ${S[backlight_locked]} =~ ^[01]$ ]] || S[backlight_locked]=0
   valid_limit_modes "${S[hdr_limit_modes]}" || S[hdr_limit_modes]=""
-  num_between "${S[sdrbrightness]}" 0.5 2.0 || S[sdrbrightness]=1.0
+  num_between "${S[sdrbrightness]}" 0.1 2.0 || S[sdrbrightness]=1.0
   num_between "${S[sdrsaturation]}" 0.5 1.5 || S[sdrsaturation]=1.0
   valid_limit "${S[hdr_max_refresh]}" || S[hdr_max_refresh]=0
   valid_output_text "${S[output]}" || S[output]=""
@@ -171,7 +171,7 @@ validate() {
   local k="$1" v="$2" mon="$3"
   case $k in
     enabled | backlight_locked) [[ $v =~ ^[01]$ ]] ;;
-    sdrbrightness) num_between "$v" 0.5 2.0 ;;
+    sdrbrightness) num_between "$v" 0.1 2.0 ;;
     sdrsaturation) num_between "$v" 0.5 1.5 ;;
     hdr_max_refresh) valid_limit "$v" ;;
     mode)

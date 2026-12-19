@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3
+
+### Changed
+
+- SDR brightness goes down to 0.1 instead of 0.5, so in HDR the Brightness slider and the brightness keys reach 5%. On a monitor that locks its backlight this only darkens the picture: blacks stay as they are.
+
 ## 0.4.2
 
 ### Added

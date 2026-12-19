@@ -155,16 +155,16 @@ test_validate_flags() {
 t "enabled: 0 or 1 only" test_validate_flags
 
 test_validate_sdr() {
-  expect_accepted sdrbrightness 0.5 .sdrBrightness 0.5
+  expect_accepted sdrbrightness 0.1 .sdrBrightness 0.1
   expect_accepted sdrbrightness 2.0 .sdrBrightness 2
   expect_accepted sdrbrightness 1.35 .sdrBrightness 1.35
   expect_accepted sdrbrightness 2
-  expect_rejected sdrbrightness 0.49 2.01 2.5 0 . 1. .5 1,5 1.5x "${HOSTILE[@]}"
+  expect_rejected sdrbrightness 0.09 2.01 2.5 0 . 1. .5 1,5 1.5x "${HOSTILE[@]}"
   expect_accepted sdrsaturation 0.5 .sdrSaturation 0.5
   expect_accepted sdrsaturation 1.5 .sdrSaturation 1.5
   expect_rejected sdrsaturation 0.4 1.51 2.0 "${HOSTILE[@]}"
 }
-t "sdrbrightness 0.5-2.0 and sdrsaturation 0.5-1.5" test_validate_sdr
+t "sdrbrightness 0.1-2.0 and sdrsaturation 0.5-1.5" test_validate_sdr
 
 test_validate_mode() {
   expect_accepted mode "$M144" .mode "\"$M144\""

@@ -181,7 +181,8 @@ Panel {
 
   function setSdr(key, value) {
     var max = key === "sdrbrightness" ? 2.0 : 1.5
-    var next = Math.max(0.5, Math.min(max, Math.round(value * 20) / 20))
+    var min = key === "sdrbrightness" ? 0.1 : 0.5
+    var next = Math.max(min, Math.min(max, Math.round(value * 20) / 20))
     // A drag moves many times within one step.
     if (hdrOnHere && Math.abs(next - (key === "sdrbrightness" ? hdr.liveSdrBrightness : hdr.liveSdrSaturation)) < 0.001) return
     setHdr([key, next.toFixed(2)])
@@ -568,9 +569,11 @@ Panel {
     function onHdrOnChanged() { root.lockFound = ""; root.backlightMoves = "" }
   }
 
-  // 25-100% of Hyprland's SDR brightness range (0.5-2.0; 50% is 1.0).
+  // 5-100% of the SDR brightness range (0.1-2.0; 50% is 1.0): below that the
+  // panel itself gets hard to find again.
+  readonly property int softMinimum: 5
   function setSoftBrightness(percent, locked) {
-    var value = Math.max(25, percent) / 50
+    var value = Math.max(softMinimum, percent) / 50
     if (locked) hdr.setPairs(["backlight_locked", 1, "sdrbrightness", value.toFixed(2)])
     else if (Math.abs(value - hdr.liveSdrBrightness) > 0.001) hdr.set("sdrbrightness", value.toFixed(2))
   }
@@ -579,7 +582,7 @@ Panel {
     var percent = Model.clampBrightness(value)
     if (softDimmed(name)) {
       root.brightnessSetQueued = false
-      root.pendingBrightnessPercent = Math.max(25, percent)
+      root.pendingBrightnessPercent = Math.max(softMinimum, percent)
       setSoftBrightness(percent, false)
       return
     }
@@ -1322,7 +1325,7 @@ Panel {
                 anchors.fill: parent
                 anchors.leftMargin: Style.space(6)
                 anchors.rightMargin: Style.space(6)
-                minimum: root.softDimmedHere ? 25 : 1
+                minimum: root.softDimmedHere ? root.softMinimum : 1
                 maximum: 100
                 step: 1
                 value: Math.max(1, root.currentBrightness)
@@ -1896,7 +1899,7 @@ Panel {
         anchors.fill: parent
         anchors.leftMargin: Style.space(6)
         anchors.rightMargin: Style.space(6)
-        minimum: 0.5
+        minimum: sdrRow.section === "sdrbrightness" ? 0.1 : 0.5
         maximum: sdrRow.maximum
         step: 0.05
         value: sdrRow.value
