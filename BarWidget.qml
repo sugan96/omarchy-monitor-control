@@ -65,7 +65,6 @@ Panel {
   //                  Only for an HDR-capable display.
   //   "sdrbrightness", "sdrsaturation" - sliders like brightness, only while
   //                  HDR is on for the shown display.
-  //   "limit"      - the 10-bit refresh limit pills.
   //   "textsize"   - single slider row, the same -1 sentinel; one size for
   //                  every display.
   //   "scale"      - the shown display's scale presets.
@@ -143,7 +142,8 @@ Panel {
 
   // The shown display's refresh choices. For the HDR-controlled display they
   // go through hdrctl, which remembers a rate for SDR and one for HDR, and
-  // while HDR is on under a 10-bit limit only the rates under it are offered.
+  // while HDR is on only the rates 10-bit has run at are offered: hdrctl
+  // learns the limit when the link refuses a faster one.
   readonly property bool refreshViaHdr: hdrReady && hdrControlled
   readonly property var refreshChoices: {
     if (!current) return []
@@ -151,21 +151,6 @@ Panel {
     if (!(refreshViaHdr && hdrOnHere && hdr.limited)) return list
     return list.filter(function(option) { return Number(option.rate) <= hdr.hdrMaxRefresh + 0.5 })
   }
-  // 10-bit limit choices: Off, then each rate below the fastest.
-  readonly property var limitChoices: {
-    var list = [{ label: strings.t("limit.off"), value: 0 }]
-    var rates = current ? current.refreshes : []
-    for (var i = 0; i < rates.length - 1; i++)
-      list.push({ label: Commons.I18n.formatNumber(Number(rates[i].label)), value: Number(rates[i].label) })
-    return list
-  }
-  readonly property int limitIndex: {
-    if (!hdr.limited) return 0
-    for (var i = 1; i < limitChoices.length; i++)
-      if (Math.round(hdr.hdrMaxRefresh) === limitChoices[i].value) return i
-    return -1
-  }
-  readonly property bool limitShown: hdrReady && limitChoices.length > 1
 
   // Change HDR settings for the shown display, making it the controlled one
   // first when it isn't.
@@ -187,10 +172,6 @@ Panel {
   function adjustSdr(key, delta) {
     if (!hdrOnHere) return
     setSdr(key, (key === "sdrbrightness" ? hdr.liveSdrBrightness : hdr.liveSdrSaturation) + delta)
-  }
-
-  function setLimit(index) {
-    if (index >= 0 && index < limitChoices.length) setHdr(["hdr_max_refresh", limitChoices[index].value])
   }
 
   function setRefresh(option) {
@@ -352,7 +333,6 @@ Panel {
     if (currentBrightness >= 0) list.push("brightness")
     if (hdrReady || hdrSetupButton) list.push("hdr")
     if (hdrOnHere) list.push("sdrbrightness", "sdrsaturation")
-    if (limitShown) list.push("limit")
     list.push("textsize")
     if (current && current.scales.length > 0) list.push("scale")
     if (current && current.resolutions.length > 0) list.push("resolution")
@@ -367,7 +347,6 @@ Panel {
     if (section === "scale") return current ? current.scales.length : 0
     if (section === "resolution") return current ? current.resolutions.length : 0
     if (section === "refresh") return refreshChoices.length
-    if (section === "limit") return limitChoices.length
     if (section === "mirror") return mirrorModes.length
     if (section === "layout" || section === "hdr") return 1
     return 0  // sliders: only the sentinel at -1
@@ -378,7 +357,6 @@ Panel {
     if (section === "displays") return Math.max(0, currentIndex)
     // The other choice, so arriving shows as it turns bold, and Enter switches.
     if (section === "mirror") return mirrorEnabled ? 1 : 0
-    if (section === "limit") return Math.max(0, limitIndex)
     return 0
   }
 
@@ -416,7 +394,7 @@ Panel {
       selectDisplay(segments[next].name)
       selectedIndex = next
     } else if (focusSection === "scale" || focusSection === "resolution" || focusSection === "refresh"
-        || focusSection === "limit" || focusSection === "mirror") {
+        || focusSection === "mirror") {
       selectedIndex = Math.max(0, Math.min(sectionCount(focusSection) - 1, selectedIndex + delta))
     }
   }
@@ -433,8 +411,6 @@ Panel {
       setResolution(current.name, current.resolutions[selectedIndex])
     else if (focusSection === "refresh" && selectedIndex >= 0 && selectedIndex < refreshChoices.length)
       setRefresh(refreshChoices[selectedIndex])
-    else if (focusSection === "limit")
-      setLimit(selectedIndex)
     else if (focusSection === "hdr")
       activateHdr()
     // The picker, sliders and layout: moving is the action.
@@ -1391,51 +1367,6 @@ Panel {
             }
           }
 
-          // ---------- 10-bit refresh limit ----------
-          // Some links can't carry 10-bit color at a monitor's fastest
-          // rates, and the screen goes blank. Off by default.
-          PanelSeparator {
-            visible: root.limitShown
-            foreground: root.bar.foreground
-          }
-
-          Column {
-            visible: root.limitShown
-            width: parent.width
-            spacing: Style.space(6) + panelColumn.sliderInset
-            bottomPadding: panelColumn.sliderInset
-
-            PanelSectionHeader {
-              text: strings.t("limit")
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-            }
-
-            Grid {
-              id: limitGrid
-              width: parent.width
-              columns: Math.max(1, root.limitChoices.length)
-              spacing: Style.spacing.xs
-
-              readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
-
-              Repeater {
-                model: root.limitChoices
-
-                LimitPill {
-                  required property var modelData
-                  required property int index
-
-                  choice: modelData
-                  limitIndex: index
-                  width: limitGrid.cellWidth
-                }
-              }
-            }
-
-            HintText { text: strings.t("limit.hint") }
-          }
-
           // ---------- Text size ----------
           PanelSeparator {
             foreground: root.bar.foreground
@@ -1894,28 +1825,6 @@ Panel {
         onHoveredChanged: if (hovered) root.pointAt(sdrRow.section, -1)
       }
     }
-  }
-
-  // A 10-bit refresh limit: Off, or the fastest rate HDR may run at.
-  component LimitPill: Button {
-    id: limitPill
-    required property var choice
-    required property int limitIndex
-
-    text: choice.label
-    fontSize: Style.font.caption
-    foreground: root.bar.foreground
-    fontFamily: root.bar.fontFamily
-    horizontalPadding: Style.spacing.sm
-    verticalPadding: Style.spacing.controlPaddingY
-    bordered: true
-
-    active: root.limitIndex === limitIndex
-    hasCursor: root.cursorActive && root.focusSection === "limit" && root.selectedIndex === limitIndex
-    onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(limitPill)
-
-    onClicked: root.setLimit(limitIndex)
-    onHovered: function(isHovered) { if (isHovered) root.pointAt("limit", limitPill.limitIndex) }
   }
 
   component ScalePill: Button {

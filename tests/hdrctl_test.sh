@@ -301,6 +301,31 @@ test_limit_pins() {
 }
 t "10-bit refresh limit pins and restores" test_limit_pins
 
+# Hyprland runs 4K 10-bit at 119.91 whatever is asked: a faster pick in HDR
+# was refused by the link, and that rate becomes the 10-bit limit.
+test_limit_learned() {
+  set_up_hypr
+  local ten="$SANDBOX/ten-bit.json"
+  jq '(.[] | select(.name == "DP-2")) |= (.currentFormat = "XBGR2101010" | .colorManagementPreset = "hdr")' \
+    "$FIXTURES/hyprctl-monitors-all.json" >"$ten"
+  export STUB_MONITORS="$ten"
+  run set enabled 1 mode "$M120"
+  jqeq "a rate that runs teaches nothing" '[.mode, .hdrMaxRefresh, .applied]' "[\"$M120\",0,\"ok\"]"
+  eq "asked once" 1 "$(grep -c '^hyprctl eval' "$STUB_LOG")"
+  : >"$STUB_LOG"
+  run set mode "$M144"
+  jqeq "a refused rate: the one it fell back to is the limit" '[.mode, .modeHdr, .modeAuto, .hdrMaxRefresh]' \
+    "[\"$M120\",\"$M120\",false,119.91]"
+  eq "tried twice before learning" 2 "$(grep -c '^hyprctl eval' "$STUB_LOG")"
+  eq "the Lua module gets the fits" "$M120" "$(setting hdr_limit_modes | tr ',' '\n' | grep '^3840x2160@')"
+  run set enabled 0
+  export STUB_MONITORS="$FIXTURES/hyprctl-monitors-all.json"
+  run set mode "$M144"
+  jqeq "SDR learns nothing" '[.mode, .hdrMaxRefresh]' "[\"$M144\",119.91]"
+  unset STUB_MONITORS
+}
+t "10-bit limit learned from a refused rate" test_limit_learned
+
 test_limit_config_mode() {
   # No pick: the config's mode runs (119.91 in the fixture).
   run set hdr_max_refresh 144

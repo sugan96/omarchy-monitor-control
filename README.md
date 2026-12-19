@@ -17,7 +17,7 @@ The icon is a desktop monitor. While HDR is on, "HDR" is written inside its scre
 
 ## The panel
 
-Sections that don't apply to the shown display are hidden. An SDR monitor has no HDR or 10-bit limit section. From top to bottom:
+Sections that don't apply to the shown display are hidden. An SDR monitor has no HDR section. From top to bottom:
 
 - **Display picker.** The header shows the display's name, resolution and refresh rate, with one button per display when more than one is on. Each time the panel opens it starts on the focused display.
 - **Brightness.** The shown display's brightness, through Omarchy's own `omarchy-monitor-state` and `omarchy-brightness-display`. That covers a laptop's backlight, Apple Studio and Pro Displays, and external monitors over DDC/CI. The row is hidden for a display Omarchy can't set. The panel reads brightness when it opens and every 5 seconds while it's open.
@@ -28,11 +28,10 @@ Sections that don't apply to the shown display are hidden. An SDR monitor has no
   - "HDR is on for" another display, when that display holds HDR. Turning HDR on here turns it off there.
 
   Under that are the **SDR brightness** and **SDR saturation** sliders, which set how normal, non-HDR windows look while HDR is on. They show the values Hyprland runs with now. Outside HDR the plugin holds both at 1.0 so colors stay accurate, greys the sliders out, and names the saved HDR values in one line.
-- **10-bit refresh limit.** Shown once setup is done. Some connections can't carry 10-bit color at the monitor's fastest rates, and the screen goes blank. The row has **Off** plus each rate below the fastest. With a limit picked, HDR runs the fastest mode at or under it at the current resolution. The limit is one rate for every resolution.
 - **Text size.** One size for the whole desktop, set with `omarchy-display-text-size`. It changes the shell, GTK apps and terminals.
 - **Scale.** Presets from 1x to 4x, rounded to a scale the display's mode can actually use.
 - **Resolution.** Shown when the display offers more than one.
-- **Refresh rate.** The rates the current resolution offers, shown when one is faster than 60 Hz.
+- **Refresh rate.** The rates the current resolution offers, shown when one is faster than 60 Hz. While HDR is on, only the rates 10-bit color can run at. Some connections can't carry 10-bit at the monitor's fastest rates. When you pick one of those in HDR and Hyprland falls back to a slower rate, the plugin remembers the rate it fell back to as the 10-bit limit and stops offering anything faster.
 - **Layout.** A map of the displays. Drag one to move it, or use the keyboard (see below). Right-click a display to rotate it. With a built-in display and an external one, **Mirror** and **Extend** sit here too. Mirror copies the laptop screen to every external monitor.
 
 ### Which HDR monitor
@@ -45,7 +44,7 @@ Omarchy's Display commands (`omarchy hyprland monitor ...`) own resolution, scal
 
 - The refresh rate is remembered separately for SDR and HDR. Turn HDR on and the monitor goes to the last rate you picked in HDR. Turn it off and it goes back to the last SDR rate.
 - When the resolution changes, each remembered rate moves to the same rate, within 0.5 Hz, at the new resolution. If the new resolution doesn't have that rate, the plugin forgets it and the mode from the Resolution row runs. The panel runs `hdrctl apply` after a resolution change, so this happens right away.
-- While HDR is on with a 10-bit limit set, a mode with no rate (Hyprland's `preferred`) is replaced by the fastest mode under the limit.
+- While HDR is on with a 10-bit limit known, a mode with no rate (Hyprland's `preferred`) is replaced by the fastest mode under the limit.
 - If you change the HDR monitor's refresh rate somewhere else, such as Omarchy's own Display widget or `monitors.lua`, the plugin's saved rate for that resolution wins.
 
 ## Keyboard
@@ -56,7 +55,7 @@ There are no new keys. The panel takes the same keys as Omarchy's Display panel,
 | --- | --- |
 | `j` / `k`, Down / Up | Move between rows |
 | `h` / `l`, Left / Right | Move a slider, walk a row of buttons, or show the next display in the picker. The SDR sliders move in 0.05 steps |
-| Enter, Space | Pick the highlighted scale, resolution, refresh rate, limit, or Mirror/Extend. On the HDR row, flip the switch, or press Set up or Use this copy when that's the row's button |
+| Enter, Space | Pick the highlighted scale, resolution, refresh rate, or Mirror/Extend. On the HDR row, flip the switch, or press Set up or Use this copy when that's the row's button |
 | Ctrl + `h` `j` `k` `l`, Ctrl + arrows | On the layout row, place the shown display left of, below, above or right of the others |
 | `r` | Open the shown display's rotate menu. `j` / `k` pick a quarter turn and Enter applies it |
 | Esc | Close the rotate menu, then the panel |
@@ -195,12 +194,12 @@ Exit codes: 0 ok, 1 error, 2 setup refused, 3 setup needed (`apply` before setup
 ## Known limits
 
 - HDR is on for one monitor at a time. With several HDR monitors, turning HDR on for one turns it off on the other.
-- The 10-bit limit is one rate for every resolution of the monitor.
+- The 10-bit limit is one rate for every resolution of the monitor. A link that accepts a 10-bit rate but shows a blank screen can't be detected; set the limit by hand for that (see Troubleshooting).
 - DDC/CI often doesn't get through docks, KVM switches and some USB-C hubs, so external brightness may be missing there. That's the same as with Omarchy's own widget.
 - Some monitors lock their brightness in HDR mode.
 - The Apple Silicon wide-gamut path hasn't been tested on a Mac.
 - It's been tested on one machine: an NVIDIA GeForce GTX 1070 on the 580 driver, with a 4K 144 Hz DisplayPort monitor. AMD and Intel GPUs haven't been tried.
-- On that machine, DisplayPort 1.4 at 4K couldn't carry 10-bit above about 98 Hz, so HDR needed the 10-bit limit set to 98. Your link may manage more or less. The limit is there for that case and is off until you set it.
+- On that machine, the driver refused 4K 144 Hz in 10-bit over DisplayPort 1.4 and Hyprland fell back to 120 Hz, which the plugin then learned as the limit. Leaving 10-bit 98 Hz straight for 8-bit 144 Hz was also refused, so turning HDR off switches in two steps: 8-bit at the running rate first, then the SDR rate.
 
 ## Troubleshooting
 
@@ -214,9 +213,9 @@ Exit codes: 0 ok, 1 error, 2 setup refused, 3 setup needed (`apply` before setup
 
 **The panel says monitors.lua loads the module from another copy.** The load block points at a different folder, for example a development checkout. Press **Use this copy** or run `hdrctl setup` from the copy you want.
 
-**Refresh rates are missing while HDR is on.** The 10-bit refresh limit hides rates above it. Set the limit to **Off**, or to a higher rate if your link carries it.
+**Refresh rates are missing while HDR is on.** The plugin learned that the link refused them in 10-bit. To try again, run `hdrctl set hdr_max_refresh 0`, which forgets the limit.
 
-**The screen goes blank after turning HDR on.** The link can't carry 10-bit at that rate. Set a 10-bit refresh limit below the monitor's top rate, then turn HDR on again.
+**The screen goes blank after turning HDR on.** The link accepted 10-bit at that rate but can't carry it, which the plugin can't see. Turn HDR off with `hdrctl toggle` from a terminal or keybinding, set a limit below that rate with `hdrctl set hdr_max_refresh 98` (or whatever runs), then turn HDR on again.
 
 **Reset the HDR settings.** Delete `~/.local/state/omarchy-monitor-control/settings` and run `hdrctl apply`, or `hyprctl reload`. To remove the Hyprland side too, run `hdrctl unsetup`.
 

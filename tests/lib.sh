@@ -24,6 +24,7 @@ sandbox() {
   export XDG_CACHE_HOME="$SANDBOX/cache"
   export XDG_DATA_HOME="$SANDBOX/data"
   export STUB_LOG="$SANDBOX/stub.log"
+  export HDRCTL_WAIT=0
   unset STUB_MONITORS STUB_EVAL_OUTPUT STUB_EVAL_EXIT OMARCHY_PATH
   mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
   chmod 700 "$XDG_RUNTIME_DIR"

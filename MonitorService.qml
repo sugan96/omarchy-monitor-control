@@ -125,6 +125,9 @@ Item {
     interval: 400
     onTriggered: {
       if (ctl.running) { restart(); return }
+      // Read as a settle read, so the panel re-reads the displays too: the
+      // rate may have changed with it.
+      root._settleRead = true
       root.refresh()
     }
   }

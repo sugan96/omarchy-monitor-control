@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.1
+
+### Changed
+
+- The 10-bit refresh limit section is gone. The refresh rate row shows only rates that can be picked: every rate in SDR, and in HDR only rates up to the 10-bit limit. The plugin learns that limit itself. When a rate picked in HDR is refused and Hyprland falls back to a slower one, it tries once more, then keeps the rate it fell back to as the limit. `hdrctl set hdr_max_refresh` still sets or clears it by hand.
+
+### Fixed
+
+- Turning HDR off could leave the monitor at a slower rate than the saved SDR one. Leaving 10-bit for a faster 8-bit mode in one modeset was refused on an NVIDIA DisplayPort link, so the switch now goes to 8-bit at the running rate first, then to the SDR rate.
+- The bar icon and the panel follow HDR changes made outside the panel, such as `hdrctl toggle` from a keybinding.
+- After a change, the panel shows the refresh rate Hyprland ends up running, not the one it ran a moment before.
+
 ## 0.4.0
 
 Monitor Control now replaces Omarchy's Display widget instead of sitting next to it. The panel starts from a copy of Omarchy's Display panel, with the HDR controls added.

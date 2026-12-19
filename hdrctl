@@ -522,27 +522,76 @@ apply() {
 # rate changes, apply the first step and wait for it before the caller applies
 # the second.
 leave_hdr_in_steps() {
-  local mon="$1" now final i
+  local mon="$1" now final
   [[ -n $mon && ${S[enabled]} == 0 ]] || return 0
   [[ $(jq -r '.currentFormat' <<<"$mon") == *2101010* ]] || return 0
   integration_ready || return 0
-  # The mode running now, as availableModes spells it.
-  now=$(jq -r '"\(.width)x\(.height)" as $res | .refreshRate as $r
-    | [.availableModes[] | sub("Hz$"; "") | select(startswith($res + "@"))
-       | {m: ., d: ((split("@")[1] | tonumber) - $r | fabs)}]
-    | min_by(.d) | .m // empty' <<<"$mon")
+  now=$(running_mode "$mon")
   [[ -n $now && -n ${S[mode]} && $now != "${S[mode]}" ]] || return 0
   final=${S[mode]}
   S[mode]=$now
   save
   [[ $(apply) == ok ]] || { S[mode]=$final; return 0; }
-  for ((i = 0; i < 30; i++)); do
-    sleep 0.1
-    [[ $(hyprctl monitors -j 2>/dev/null | jq -r --arg n "$(jq -r '.name' <<<"$mon")" \
-      '.[] | select(.name == $n) | .currentFormat') != *2101010* ]] && break
-  done
-  sleep 0.3
+  wait_for "$(jq -r '.name' <<<"$mon")" 8 "${now##*@}" >/dev/null || true
   S[mode]=$final
+}
+
+# The mode a monitor runs, as its availableModes spells it.
+running_mode() {
+  jq -r '"\(.width)x\(.height)" as $res | .refreshRate as $r
+    | [.availableModes[] | sub("Hz$"; "") | select(startswith($res + "@"))
+       | {m: ., d: ((split("@")[1] | tonumber) - $r | fabs)}]
+    | min_by(.d) | .m // empty' <<<"$1"
+}
+
+# Wait, up to HDRCTL_WAIT tenths of a second (default 40), for the monitor to
+# run at the bit depth (8 or 10) and, when given, within 0.5 Hz of the rate.
+# Prints the monitor's JSON as last read; returns 1 when it never got there.
+wait_for() {
+  local name="$1" depth="$2" rate="${3:-}" live i
+  for ((i = 0; i <= ${HDRCTL_WAIT:-40}; i++)); do
+    ((i == 0)) || sleep 0.1
+    live=$(hyprctl monitors all -j 2>/dev/null | jq -c --arg n "$name" '.[] | select(.name == $n)') || live=""
+    [[ -n $live ]] || continue
+    if jq -e --arg d "$depth" --arg r "$rate" '
+        ((.currentFormat | test("2101010")) == ($d == "10"))
+        and ($r == "" or ((.refreshRate - ($r | tonumber)) | fabs) <= 0.5)' <<<"$live" >/dev/null; then
+      printf '%s\n' "$live"
+      return 0
+    fi
+  done
+  printf '%s\n' "$live"
+  return 1
+}
+
+# A 10-bit rate the link can't carry is refused, and Hyprland runs a slower
+# one instead (seen: 4K 144 Hz 10-bit over DisplayPort falls back to 120 Hz).
+# When that happens in HDR, try once more, then remember the rate it fell
+# back to as the 10-bit limit, so the panel offers only the rates that run.
+# In SDR only wait for the mode, so the state printed after is the new one.
+learn_hdr_limit() {
+  local mon="$1" name want live got
+  [[ -n $mon && -n ${S[mode]} ]] || return 0
+  name=$(jq -r '.name' <<<"$mon")
+  want=${S[mode]##*@}
+  if [[ ${S[enabled]} != 1 ]]; then
+    wait_for "$name" 8 "$want" >/dev/null || true
+    return 0
+  fi
+  live=$(wait_for "$name" 10 "$want") && return 0
+  [[ $(apply) == ok ]] || return 0
+  live=$(wait_for "$name" 10 "$want") && return 0
+  [[ -n $live ]] || return 0
+  # Only a slower rate in 10-bit at the same resolution is a refusal.
+  jq -e --arg w "$want" --arg res "${S[mode]%@*}" '
+    (.currentFormat | test("2101010")) and "\(.width)x\(.height)" == $res
+    and .refreshRate < ($w | tonumber) - 0.5' <<<"$live" >/dev/null || return 0
+  got=$(running_mode "$live")
+  [[ -n $got ]] || return 0
+  S[hdr_max_refresh]=${got##*@}
+  S[mode]=$got S[mode_hdr]=$got S[mode_auto]=0
+  S[hdr_limit_modes]=$(limit_modes "$live")
+  save
 }
 
 state() {
@@ -676,7 +725,11 @@ case $cmd in
     fi
     leave_hdr_in_steps "$mon"
     save
-    state "$(apply)"
+    result=$(apply)
+    [[ $result != ok ]] || learn_hdr_limit "$mon"
+    # What Hyprland runs now, not what it ran before the change.
+    [[ $result != ok ]] || read_monitors
+    state "$result"
     ;;
   *)
     die "$usage"
