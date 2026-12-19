@@ -46,6 +46,7 @@ LUA=""
 for l in lua5.4 lua; do command -v "$l" >/dev/null && { LUA=$(command -v "$l"); break; }; done
 
 source "$REPO/tests/hdrctl_test.sh"
+source "$REPO/tests/backlight_test.sh"
 source "$REPO/tests/setup_test.sh"
 source "$REPO/tests/lua_test.sh"
 source "$REPO/tests/qml_test.sh"

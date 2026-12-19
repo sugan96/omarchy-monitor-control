@@ -231,7 +231,7 @@ test_set_many() {
   run set enabled 1 sdrbrightness 1.4 sdrsaturation 1.1 hdr_max_refresh 120
   rc_is "several pairs at once" 0
   jqeq "all applied" '[.enabled, .sdrBrightness, .sdrSaturation, .hdrMaxRefresh, .applied]' '[true,1.4,1.1,120,"setup-needed"]'
-  eq "file keeps its key order" "output enabled sdrbrightness sdrsaturation mode hdr_max_refresh mode_auto mode_sdr mode_hdr hdr_limit_modes" \
+  eq "file keeps its key order" "output enabled sdrbrightness sdrsaturation mode hdr_max_refresh mode_auto mode_sdr mode_hdr hdr_limit_modes backlight_locked" \
     "$(cut -d= -f1 "$(settings_file)" | tr '\n' ' ' | sed 's/ $//')"
   eq "no temp files left" "settings" "$(ls -A "$XDG_STATE_HOME/omarchy-monitor-control")"
 }

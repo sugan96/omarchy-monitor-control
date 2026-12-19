@@ -137,6 +137,21 @@ Panel {
   readonly property bool hdrOnHere: hdrControlled && hdr.hdrOn
   // HDR is on for another display, which turning it on here turns off.
   readonly property string hdrElsewhere: hdrReady && !hdrControlled && hdr.hdrOn ? String(hdr.monitor.name) : ""
+  readonly property string backlightPath: String(Qt.resolvedUrl("backlight")).replace(/^file:\/\//, "")
+  // The display whose backlight was just found locked, until hdrctl has it.
+  property string lockFound: ""
+  // The display whose backlight was seen to move since HDR came on, so it
+  // isn't checked again on every change.
+  property string backlightMoves: ""
+  // HDR is on for the display and it ignores backlight changes there, so its
+  // brightness is how bright Hyprland draws normal windows instead.
+  function softDimmed(name) {
+    return hdr.hdrOn && hdr.monitor.name === name && (hdr.backlightLocked || lockFound === name)
+  }
+  readonly property bool softDimmedHere: current !== null && softDimmed(current.name)
+  // The focused display's level, for the bar icon.
+  readonly property int focusedBrightness: softDimmed(focusedMonitor) ? brightnessOf(focusedMonitor) : brightnessPercent
+
   // The setup button, or the one that points monitors.lua at this copy.
   readonly property bool hdrSetupButton: hdrShown && hdr.canSetup && (!hdr.setupInstalled || !hdr.setupCurrent)
 
@@ -166,7 +181,10 @@ Panel {
 
   function setSdr(key, value) {
     var max = key === "sdrbrightness" ? 2.0 : 1.5
-    setHdr([key, Math.max(0.5, Math.min(max, Math.round(value * 20) / 20)).toFixed(2)])
+    var next = Math.max(0.5, Math.min(max, Math.round(value * 20) / 20))
+    // A drag moves many times within one step.
+    if (hdrOnHere && Math.abs(next - (key === "sdrbrightness" ? hdr.liveSdrBrightness : hdr.liveSdrSaturation)) < 0.001) return
+    setHdr([key, next.toFixed(2)])
   }
 
   function adjustSdr(key, delta) {
@@ -289,6 +307,7 @@ Panel {
 
   // A display's brightness percent, or -1 when it can't be controlled.
   function brightnessOf(name) {
+    if (softDimmed(name)) return Math.round(hdr.liveSdrBrightness * 50)
     var level = brightnessLevels[name]
     return level === undefined || level === null ? -1 : level
   }
@@ -331,7 +350,8 @@ Panel {
     if (segments.length > 1) list.push("displays")
     if (currentBrightness >= 0) list.push("brightness")
     if (hdrReady || hdrSetupButton) list.push("hdr")
-    if (hdrOnHere) list.push("sdrbrightness", "sdrsaturation")
+    if (hdrOnHere && !softDimmedHere) list.push("sdrbrightness")
+    if (hdrOnHere) list.push("sdrsaturation")
     list.push("textsize")
     if (current && current.scales.length > 0) list.push("scale")
     if (current && current.resolutions.length > 0) list.push("resolution")
@@ -465,7 +485,7 @@ Panel {
 
   function stateIpc() {
     return JSON.stringify({
-      brightness: root.brightnessPercent,
+      brightness: root.focusedBrightness,
       brightnessAvailable: root.brightnessAvailable,
       focusedMonitor: root.focusedMonitor,
       scale: root.monitorScale,
@@ -513,8 +533,41 @@ Panel {
     if (name === root.focusedMonitor) root.brightnessPercent = percent
   }
 
+  // What ./backlight said about a change made in HDR. Locked: the level asked
+  // for becomes the soft one, and hdrctl remembers it for this monitor.
+  function backlightChecked(name, result) {
+    if (!hdr.hdrOn || hdr.monitor.name !== name) return
+    if (result === "moved") root.backlightMoves = name
+    if (result !== "locked") return
+    root.lockFound = name
+    if (root.pendingBrightnessMonitor !== name) return
+    brightnessDebounce.stop()
+    root.brightnessSetQueued = false
+    setSoftBrightness(root.pendingBrightnessPercent, true)
+  }
+
+  Connections {
+    target: hdr
+    function onBacklightLockedChanged() { if (hdr.backlightLocked) root.lockFound = "" }
+    // The next time HDR comes on the monitor may be in another picture mode.
+    function onHdrOnChanged() { root.lockFound = ""; root.backlightMoves = "" }
+  }
+
+  // 25-100% of Hyprland's SDR brightness range (0.5-2.0; 50% is 1.0).
+  function setSoftBrightness(percent, locked) {
+    var value = Math.max(25, percent) / 50
+    if (locked) hdr.setPairs(["backlight_locked", 1, "sdrbrightness", value.toFixed(2)])
+    else if (Math.abs(value - hdr.liveSdrBrightness) > 0.001) hdr.set("sdrbrightness", value.toFixed(2))
+  }
+
   function setDisplayBrightness(name, value) {
     var percent = Model.clampBrightness(value)
+    if (softDimmed(name)) {
+      root.brightnessSetQueued = false
+      root.pendingBrightnessPercent = Math.max(25, percent)
+      setSoftBrightness(percent, false)
+      return
+    }
     showBrightness(name, percent)
     root.pendingBrightnessMonitor = name
     root.pendingBrightnessPercent = percent
@@ -525,12 +578,21 @@ Panel {
     }
 
     root.brightnessSetQueued = false
-    setBrightnessProc.command = ["omarchy-brightness-display", "--no-osd", "--monitor", name, percent + "%"]
+    // In HDR many monitors take the command and stay where they are: check
+    // the first change, until it's known whether this one does.
+    setBrightnessProc.checking = hdr.hdrOn && hdr.monitor.name === name && root.backlightMoves !== name ? name : ""
+    setBrightnessProc.command = setBrightnessProc.checking !== ""
+      ? [root.backlightPath, name, String(percent)]
+      : ["omarchy-brightness-display", "--no-osd", "--monitor", name, percent + "%"]
     setBrightnessProc.running = true
   }
 
   function previewBrightness(name, value) {
     var percent = Model.clampBrightness(value)
+    if (softDimmed(name)) {
+      setSoftBrightness(percent, false)
+      return
+    }
     showBrightness(name, percent)
     root.pendingBrightnessMonitor = name
     root.pendingBrightnessPercent = percent
@@ -864,7 +926,9 @@ Panel {
 
   Process {
     id: setBrightnessProc
-    stdout: StdioCollector { waitForEnd: true }
+    // The display ./backlight is checking, or "" for a plain set.
+    property string checking: ""
+    stdout: StdioCollector { id: setBrightnessOut; waitForEnd: true }
     // Do NOT call refresh() after a brightness set completes. The local
     // level we just wrote is authoritative; re-reading via
     // `omarchy-brightness-display` races the hardware/driver and can
@@ -872,8 +936,8 @@ Panel {
     // visible as a "bounce to zero" after h/l keypresses. External
     // brightness changes are still picked up by the 5s periodic refresh,
     // the open-time refresh, and Component.onCompleted.
-    onRunningChanged: {
-      if (running) return
+    onExited: function(exitCode) {
+      if (checking !== "" && exitCode === 0) root.backlightChecked(checking, String(setBrightnessOut.text || "").trim())
       if (root.brightnessSetQueued) {
         root.setDisplayBrightness(root.pendingBrightnessMonitor, root.pendingBrightnessPercent)
       }
@@ -971,7 +1035,7 @@ Panel {
     else if (hdr.monitors.length > 0 && hdr.loaded && !hdr.setupInstalled)
       lines.push(strings.t("tooltip.setup"))
     if (root.brightnessAvailable)
-      lines.push(strings.t("tooltip.brightness").arg(strings.t("percent").arg(Commons.I18n.formatNumber(root.brightnessPercent))))
+      lines.push(strings.t("tooltip.brightness").arg(strings.t("percent").arg(Commons.I18n.formatNumber(root.focusedBrightness))))
     lines.push(root.hdrToggleReady ? strings.t("tooltip.hint") : strings.t("tooltip.hintOpen"))
     if (root.brightnessAvailable) lines.push(strings.t("tooltip.scroll"))
     return lines.join("\n")
@@ -997,8 +1061,8 @@ Panel {
       var wheel = Util.wheelSteps(root.wheelAccumulator, delta)
       root.wheelAccumulator = wheel.remainder
       if (wheel.steps === 0) return
-      root.setBrightness(root.brightnessPercent + wheel.steps * 5)
-      root.showBrightnessOsd(root.brightnessPercent)
+      root.setBrightness(root.focusedBrightness + wheel.steps * 5)
+      root.showBrightnessOsd(root.focusedBrightness)
     }
   }
 
@@ -1243,7 +1307,7 @@ Panel {
                 anchors.fill: parent
                 anchors.leftMargin: Style.space(6)
                 anchors.rightMargin: Style.space(6)
-                minimum: 1
+                minimum: root.softDimmedHere ? 25 : 1
                 maximum: 100
                 step: 1
                 value: Math.max(1, root.currentBrightness)
@@ -1259,6 +1323,11 @@ Panel {
                 onHoveredChanged: if (hovered) root.pointAt("brightness", -1)
               }
             }
+          }
+
+          HintText {
+            visible: root.softDimmedHere
+            text: strings.t("brightness.soft")
           }
 
           // ---------- HDR ----------
@@ -1343,7 +1412,7 @@ Panel {
             // the sliders rest there greyed out and the line below names the
             // values HDR will use.
             SdrSlider {
-              visible: root.hdrReady
+              visible: root.hdrReady && !(root.hdrControlled && hdr.backlightLocked) && !root.softDimmedHere
               section: "sdrbrightness"
               label: strings.t("sdrBrightness")
               maximum: 2.0
@@ -1755,7 +1824,7 @@ Panel {
   }
 
   // An SDR tuning slider, laid out like brightness: its name and value
-  // above, the slider in a cursor row below. Applied on release, in 0.05
+  // above, the slider in a cursor row below. Applied as it moves, in 0.05
   // steps; greyed out and inert outside HDR.
   component SdrSlider: Column {
     id: sdrRow
@@ -1816,6 +1885,7 @@ Panel {
         maximum: sdrRow.maximum
         step: 0.05
         value: sdrRow.value
+        onMoved: function(v) { root.setSdr(sdrRow.section, v) }
         onReleased: function(v) { root.setSdr(sdrRow.section, v) }
       }
 

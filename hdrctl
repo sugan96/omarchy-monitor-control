@@ -64,12 +64,14 @@ APPLY_END="-- <<< omarchy-monitor-control: apply <<<"
 # hdr_max_refresh is the fastest rate 10-bit may run at; 0 = no limit.
 # hdr_limit_modes is derived from it: the fastest mode at or below the limit
 # for each resolution, comma-separated, for the Lua module; empty = no limit.
+# backlight_locked is 1 once the panel found the monitor ignores backlight
+# changes in HDR, so its brightness slider sets sdrbrightness there instead.
 # A key not listed here (auto_hdr, from 0.3) is ignored and dropped on save.
-KEYS=(output enabled sdrbrightness sdrsaturation mode hdr_max_refresh mode_auto mode_sdr mode_hdr hdr_limit_modes)
+KEYS=(output enabled sdrbrightness sdrsaturation mode hdr_max_refresh mode_auto mode_sdr mode_hdr hdr_limit_modes backlight_locked)
 declare -A S=(
   [output]="" [enabled]=0 [sdrbrightness]=1.0 [sdrsaturation]=1.0
   [mode]="" [hdr_max_refresh]=0 [mode_auto]=0 [mode_sdr]=unset [mode_hdr]=unset
-  [hdr_limit_modes]=""
+  [hdr_limit_modes]="" [backlight_locked]=0
 )
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
@@ -87,6 +89,7 @@ load() {
   # works from something it can't parse.
   [[ ${S[enabled]} =~ ^[01]$ ]] || S[enabled]=0
   [[ ${S[mode_auto]} =~ ^[01]$ ]] || S[mode_auto]=0
+  [[ ${S[backlight_locked]} =~ ^[01]$ ]] || S[backlight_locked]=0
   valid_limit_modes "${S[hdr_limit_modes]}" || S[hdr_limit_modes]=""
   num_between "${S[sdrbrightness]}" 0.5 2.0 || S[sdrbrightness]=1.0
   num_between "${S[sdrsaturation]}" 0.5 1.5 || S[sdrsaturation]=1.0
@@ -167,7 +170,7 @@ valid_output_text() { [[ -n $1 && ${#1} -le 200 && $1 != *[[:cntrl:]]* ]]; }
 validate() {
   local k="$1" v="$2" mon="$3"
   case $k in
-    enabled) [[ $v =~ ^[01]$ ]] ;;
+    enabled | backlight_locked) [[ $v =~ ^[01]$ ]] ;;
     sdrbrightness) num_between "$v" 0.5 2.0 ;;
     sdrsaturation) num_between "$v" 0.5 1.5 ;;
     hdr_max_refresh) valid_limit "$v" ;;
@@ -589,6 +592,7 @@ state() {
     --arg output "${S[output]}" --arg enabled "${S[enabled]}" \
     --arg sdrbrightness "${S[sdrbrightness]}" --arg sdrsaturation "${S[sdrsaturation]}" \
     --arg mode "${S[mode]}" --arg max "${S[hdr_max_refresh]}" --arg mode_auto "${S[mode_auto]}" \
+    --arg locked "${S[backlight_locked]}" \
     --arg mode_sdr "${S[mode_sdr]}" --arg mode_hdr "${S[mode_hdr]}" '
     def rates($m):
       "\($m.width)x\($m.height)" as $res
@@ -605,6 +609,7 @@ state() {
       modeSdr: $mode_sdr,
       modeHdr: $mode_hdr,
       hdrMaxRefresh: ($max | tonumber),
+      backlightLocked: ($locked == "1"),
       monitor: (if $mon == null then null else {
         name: $mon.name,
         description: $mon.description,
@@ -691,7 +696,7 @@ case $cmd in
             if [[ $2 != "${S[output]}" ]]; then
               # The remembered modes belonged to the other monitor.
               S[output]=$2
-              S[mode]="" S[mode_auto]=0 S[mode_sdr]="" S[mode_hdr]="" S[hdr_limit_modes]=""
+              S[mode]="" S[mode_auto]=0 S[mode_sdr]="" S[mode_hdr]="" S[hdr_limit_modes]="" S[backlight_locked]=0
             fi
             mon=$(target)
             ;;

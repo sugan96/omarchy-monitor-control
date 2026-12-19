@@ -12,6 +12,7 @@
   "display": "Display",
   "builtInDisplay": "Built-in Display",
   "brightness": "BRIGHTNESS",
+  "brightness.soft": "This monitor locks its backlight in HDR, so this sets how bright normal windows are. HDR video keeps its own brightness.",
   "textSize": "TEXT SIZE",
   "scale": "SCALE",
   "resolution": "RESOLUTION",

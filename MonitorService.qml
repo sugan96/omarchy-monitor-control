@@ -29,8 +29,16 @@ Item {
   readonly property real sdrBrightness: loaded ? Number(info.sdrBrightness) || 1 : 1
   readonly property real sdrSaturation: loaded ? Number(info.sdrSaturation) || 1 : 1
   // What Hyprland runs the controlled monitor with right now.
-  readonly property real liveSdrBrightness: ready && monitor.sdrBrightness !== undefined ? Number(monitor.sdrBrightness) : 1
-  readonly property real liveSdrSaturation: ready && monitor.sdrSaturation !== undefined ? Number(monitor.sdrSaturation) : 1
+  // A value just picked stands in until hdrctl has applied it, so a slider
+  // stays where it was let go.
+  readonly property real liveSdrBrightness: _held.sdrbrightness !== undefined ? _held.sdrbrightness
+    : ready && monitor.sdrBrightness !== undefined ? Number(monitor.sdrBrightness) : 1
+  readonly property real liveSdrSaturation: _held.sdrsaturation !== undefined ? _held.sdrsaturation
+    : ready && monitor.sdrSaturation !== undefined ? Number(monitor.sdrSaturation) : 1
+  property var _held: ({})
+  // The controlled monitor ignores backlight changes in HDR (./backlight
+  // found out; hdrctl remembers it).
+  readonly property bool backlightLocked: loaded && info.backlightLocked === true
   // The fastest rate 10-bit may run at; 0 = no limit.
   readonly property real hdrMaxRefresh: loaded ? Number(info.hdrMaxRefresh) || 0 : 0
   readonly property bool limited: hdrMaxRefresh > 0
@@ -71,7 +79,19 @@ Item {
   // [key, value, key, value, ...], applied together.
   function setPairs(pairs) {
     var args = ["set"]
-    for (var i = 0; i < pairs.length; i++) args.push(String(pairs[i]))
+    var held = { sdrbrightness: _held.sdrbrightness, sdrsaturation: _held.sdrsaturation }
+    for (var i = 0; i < pairs.length; i++) {
+      args.push(String(pairs[i]))
+      if (i % 2 === 0 && (pairs[i] === "sdrbrightness" || pairs[i] === "sdrsaturation")) held[pairs[i]] = Number(pairs[i + 1])
+    }
+    _held = held
+    // A drag sends many: one still waiting for the same single setting is
+    // replaced, not followed.
+    var last = _queue.length > 0 ? _queue[_queue.length - 1] : null
+    if (ctl.running && args.length === 3 && last && last.length === 3 && last[0] === "set" && last[1] === args[1]) {
+      _queue = _queue.slice(0, -1).concat([args])
+      return
+    }
     _run(args)
   }
   // Writes the load and apply blocks into hypr/monitors.lua; only ever run
@@ -164,6 +184,7 @@ Item {
       } else {
         root.lastError = String(err.text || "").trim().slice(0, 200)
       }
+      if (!root._queue.some(function(args) { return args[0] === "set" })) root._held = ({})
       if (root._queue.length > 0) {
         var next = root._queue[0]
         root._queue = root._queue.slice(1)

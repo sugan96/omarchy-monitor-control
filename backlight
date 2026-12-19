@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# backlight MONITOR PERCENT: set a display's brightness with Omarchy's command
+# and check that it moved. Many monitors lock their backlight in HDR: they
+# accept the DDC/CI command, report success and stay where they were.
+#
+# Prints one word:
+#   moved    the level changed, or was already there
+#   locked   two sets in a row left it exactly where it was
+#   unknown  it couldn't be read, so nothing can be said
+set -u
+
+name=${1:-} percent=${2:-}
+[[ -n $name && $percent =~ ^[0-9]{1,3}$ ]] || { echo "usage: backlight MONITOR PERCENT" >&2; exit 2; }
+
+level() {
+  local v
+  v=$(omarchy-brightness-display --monitor "$name" 2>/dev/null) && [[ $v =~ ^[0-9]{1,3}$ ]] && echo "$v"
+}
+
+before=$(level) || { echo unknown; exit 0; }
+# Within a point is rounding, not a move.
+diff=$((before - percent))
+((${diff#-} > 1)) || { echo moved; exit 0; }
+
+# Twice: Omarchy drops a set made while another one runs, without an error.
+for pause in 0 "${BACKLIGHT_WAIT:-0.4}"; do
+  sleep "$pause"
+  omarchy-brightness-display --no-osd --monitor "$name" "$percent%" >/dev/null 2>&1 || { echo unknown; exit 0; }
+  now=$(level) || { echo unknown; exit 0; }
+  [[ $now == "$before" ]] || { echo moved; exit 0; }
+done
+echo locked

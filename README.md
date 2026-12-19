@@ -20,7 +20,7 @@ The icon is a desktop monitor. While HDR is on, "HDR" is written inside its scre
 Sections that don't apply to the shown display are hidden. An SDR monitor has no HDR section. From top to bottom:
 
 - **Display picker.** The header shows the display's name, resolution and refresh rate, with one button per display when more than one is on. Each time the panel opens it starts on the focused display.
-- **Brightness.** The shown display's brightness, through Omarchy's own `omarchy-monitor-state` and `omarchy-brightness-display`. That covers a laptop's backlight, Apple Studio and Pro Displays, and external monitors over DDC/CI. The row is hidden for a display Omarchy can't set. The panel reads brightness when it opens and every 5 seconds while it's open.
+- **Brightness.** The shown display's brightness, through Omarchy's own `omarchy-monitor-state` and `omarchy-brightness-display`. That covers a laptop's backlight, Apple Studio and Pro Displays, and external monitors over DDC/CI. The row is hidden for a display Omarchy can't set. The panel reads brightness when it opens and every 5 seconds while it's open. If the HDR monitor turns out to lock its backlight while HDR is on, this slider sets the SDR brightness instead, and the separate SDR brightness slider goes away.
 - **HDR.** A heading with the HDR switch on the right. The switch runs the monitor at 10-bit with Hyprland's `hdr` color management. A note and a button show up under it only when needed:
   - **Set up**, when the Hyprland side isn't installed yet. See [Set up HDR](#set-up-hdr).
   - **Use this copy**, when `monitors.lua` loads the module from another copy of the plugin.
@@ -193,7 +193,7 @@ Exit codes: 0 ok, 1 error, 2 setup refused, 3 setup needed (`apply` before setup
 - HDR is on for one monitor at a time. With several HDR monitors, turning HDR on for one turns it off on the other.
 - The 10-bit limit is one rate for every resolution of the monitor. A link that accepts a 10-bit rate but shows a blank screen can't be detected; set the limit by hand for that (see Troubleshooting).
 - DDC/CI often doesn't get through docks, KVM switches and some USB-C hubs, so external brightness may be missing there. That's the same as with Omarchy's own widget.
-- Some monitors lock their brightness in HDR mode.
+- Many monitors lock their backlight in HDR. The Brightness slider then sets how bright Hyprland draws normal windows, which leaves HDR video as it is. Omarchy's brightness keys still go to the backlight, so they do nothing on such a monitor while HDR is on.
 - The Apple Silicon wide-gamut path hasn't been tested on a Mac.
 - It's been tested on one machine: an NVIDIA GeForce GTX 1070 on the 580 driver, with a 4K 144 Hz DisplayPort monitor. AMD and Intel GPUs haven't been tried.
 - On that machine, the driver refused 4K 144 Hz in 10-bit over DisplayPort 1.4 and Hyprland fell back to 120 Hz, which the plugin then learned as the limit. Leaving 10-bit 98 Hz straight for 8-bit 144 Hz was also refused, so turning HDR off switches in two steps: 8-bit at the running rate first, then the SDR rate.
@@ -213,6 +213,8 @@ Exit codes: 0 ok, 1 error, 2 setup refused, 3 setup needed (`apply` before setup
 **Refresh rates are missing while HDR is on.** The plugin learned that the link refused them in 10-bit. To try again, run `hdrctl set hdr_max_refresh 0`, which forgets the limit.
 
 **The screen goes blank after turning HDR on.** The link accepted 10-bit at that rate but can't carry it, which the plugin can't see. Turn HDR off with `hdrctl toggle` from a terminal or keybinding, set a limit below that rate with `hdrctl set hdr_max_refresh 98` (or whatever runs), then turn HDR on again.
+
+**The Brightness slider sets SDR brightness, but my monitor can change its backlight in HDR.** The plugin remembers a lock it found, for example in another picture mode. Run `hdrctl set backlight_locked 0` and move the slider again.
 
 **Reset the HDR settings.** Delete `~/.local/state/omarchy-monitor-control/settings` and run `hdrctl apply`, or `hyprctl reload`. To remove the Hyprland side too, run `hdrctl unsetup`.
 

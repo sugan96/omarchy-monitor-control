@@ -79,3 +79,14 @@ test_i18n_keys() {
   done
 }
 t "translation keys match i18n/en.json" test_i18n_keys
+
+# Every public call of the service has to end up in _run, or the panel shows a
+# value nothing was told about.
+test_service_calls_run() {
+  local fn body
+  for fn in refresh toggle setPairs runSetup reapply; do
+    body=$(awk -v fn="  function $fn(" 'index($0, fn) == 1 { f = 1 } f { print } f && (/^  }$/ || /}$/ && NR && index($0, fn) == 1) { exit }' "$REPO/MonitorService.qml")
+    contains "$fn() runs hdrctl" "_run(" "$body"
+  done
+}
+t "the service's calls reach hdrctl" test_service_calls_run
