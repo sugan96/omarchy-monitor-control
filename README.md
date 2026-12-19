@@ -4,7 +4,7 @@ A replacement for Omarchy's built-in Display widget (`omarchy.monitor`) that add
 
 HDR in Hyprland is a few fields in a monitor rule. Without this plugin, switching it means editing `monitors.lua` and reloading. With it, it's a right-click on the bar.
 
-![Monitor Control panel with HDR on](docs/screenshot.png)
+![The Monitor Control panel with HDR on, left, and off, right](preview.png)
 
 ## The bar icon
 
