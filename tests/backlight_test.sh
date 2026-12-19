@@ -61,3 +61,23 @@ test_backlight_locked_setting() {
   jqeq "another monitor starts unlocked" '.backlightLocked' false
 }
 t "the lock is remembered per monitor" test_backlight_locked_setting
+
+test_brightness_key() {
+  mkdir -p "$SANDBOX/bin"
+  export SANDBOX PATH="$SANDBOX/bin:$PATH"
+  printf '#!/bin/sh\necho DP-2\n' >"$SANDBOX/bin/omarchy-hyprland-monitor-focused"
+  printf '#!/bin/sh\necho "shell $*" >>"$SANDBOX/calls"\ncat "$SANDBOX/answer"\n[ -s "$SANDBOX/answer" ]\n' >"$SANDBOX/bin/omarchy-shell"
+  printf '#!/bin/sh\necho "omarchy $*" >>"$SANDBOX/calls"\n' >"$SANDBOX/bin/omarchy-brightness-display"
+  chmod +x "$SANDBOX"/bin/*
+  local ask="shell sugan.monitor-control brightnessKey DP-2 +5%"
+  key() { : >"$SANDBOX/calls"; printf '%s' "$1" >"$SANDBOX/answer"; "$REPO/brightness-key" "$2" 2>/dev/null; }
+  key handled "+5%"
+  eq "a key the panel takes stops there" "$ask" "$(<"$SANDBOX/calls")"
+  key pass "+5%"
+  eq "one it passes on goes to Omarchy" "$ask"$'\n'"omarchy +5%" "$(<"$SANDBOX/calls")"
+  key "" "+5%"
+  eq "so does one the shell doesn't answer" "$ask"$'\n'"omarchy +5%" "$(<"$SANDBOX/calls")"
+  key handled '5%;id'
+  eq "anything but a step is refused" "" "$(<"$SANDBOX/calls")"
+}
+t "brightness keys go to the panel in HDR, else to Omarchy" test_brightness_key

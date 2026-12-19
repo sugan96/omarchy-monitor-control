@@ -483,6 +483,20 @@ Panel {
     return "got " + root.pendingBrightnessPercent
   }
 
+  // A brightness key (./brightness-key) on a display. Taken only in HDR, and
+  // only until the backlight there is known to move; "pass" leaves the key to
+  // Omarchy's own command.
+  function brightnessKeyIpc(name, step) {
+    var level = brightnessOf(name)
+    var m = /^(\+?)(\d{1,3})%(-?)$/.exec(step)
+    if (!m || level < 0 || !hdr.hdrOn || hdr.monitor.name !== name) return "pass"  // i18n: ignore
+    if (!softDimmed(name) && backlightMoves === name) return "pass"  // i18n: ignore
+    var amount = Number(m[2])
+    setDisplayBrightness(name, m[1] ? level + amount : m[3] ? level - amount : amount)
+    showBrightnessOsd(brightnessOf(name))
+    return "handled"  // i18n: ignore
+  }
+
   function stateIpc() {
     return JSON.stringify({
       brightness: root.focusedBrightness,
@@ -506,6 +520,7 @@ Panel {
     target: "sugan.monitor-control"
 
     function brightness(percent: string): string { return root.brightnessIpc(percent) }
+    function brightnessKey(monitor: string, step: string): string { return root.brightnessKeyIpc(monitor, step) }
     function state(): string { return root.stateIpc() }
     function toggleHdr(): string { return root.toggleHdrIpc() }
     function open() { root.open() }

@@ -68,6 +68,29 @@ Omarchy's Display shortcut, Super+Ctrl+D, opens this panel while the plugin is e
 omarchy-shell sugan.monitor-control toggleHdr
 ```
 
+### Brightness keys in HDR
+
+Omarchy's brightness keys set the backlight, which many monitors lock in HDR. To have them follow the panel's Brightness slider while HDR is on, add this to `~/.config/hypr/bindings.lua`. Outside HDR the keys still run Omarchy's command, and without the plugin the stock bindings stay.
+
+```lua
+-- Brightness keys that also work in HDR (Monitor Control plugin).
+local brightness_key = os.getenv("HOME") .. "/.config/omarchy/plugins/sugan.monitor-control/brightness-key"
+local brightness_key_file = io.open(brightness_key, "r")
+if brightness_key_file then
+  brightness_key_file:close()
+  for _, key in ipairs({
+    { "XF86MonBrightnessUp", "Brightness up", "+5%" },
+    { "XF86MonBrightnessDown", "Brightness down", "5%-" },
+    { "SHIFT + XF86MonBrightnessUp", "Brightness maximum", "100%" },
+    { "SHIFT + XF86MonBrightnessDown", "Brightness minimum", "1%" },
+    { "ALT + XF86MonBrightnessUp", "Brightness up precise", "+1%" },
+    { "ALT + XF86MonBrightnessDown", "Brightness down precise", "1%-" },
+  }) do
+    o.rebind(key[1], key[2], brightness_key .. " " .. key[3], { locked = true, repeating = true })
+  end
+end
+```
+
 ## Requirements
 
 - Omarchy with shell plugin support. Tested on Omarchy 4.6.1.
@@ -193,7 +216,7 @@ Exit codes: 0 ok, 1 error, 2 setup refused, 3 setup needed (`apply` before setup
 - HDR is on for one monitor at a time. With several HDR monitors, turning HDR on for one turns it off on the other.
 - The 10-bit limit is one rate for every resolution of the monitor. A link that accepts a 10-bit rate but shows a blank screen can't be detected; set the limit by hand for that (see Troubleshooting).
 - DDC/CI often doesn't get through docks, KVM switches and some USB-C hubs, so external brightness may be missing there. That's the same as with Omarchy's own widget.
-- Many monitors lock their backlight in HDR. The Brightness slider then sets how bright Hyprland draws normal windows, which leaves HDR video as it is. Omarchy's brightness keys still go to the backlight, so they do nothing on such a monitor while HDR is on.
+- Many monitors lock their backlight in HDR. The Brightness slider then sets how bright Hyprland draws normal windows, which leaves HDR video as it is. Omarchy's brightness keys do nothing there until you [rebind them](#brightness-keys-in-hdr).
 - The Apple Silicon wide-gamut path hasn't been tested on a Mac.
 - It's been tested on one machine: an NVIDIA GeForce GTX 1070 on the 580 driver, with a 4K 144 Hz DisplayPort monitor. AMD and Intel GPUs haven't been tried.
 - On that machine, the driver refused 4K 144 Hz in 10-bit over DisplayPort 1.4 and Hyprland fell back to 120 Hz, which the plugin then learned as the limit. Leaving 10-bit 98 Hz straight for 8-bit 144 Hz was also refused, so turning HDR off switches in two steps: 8-bit at the running rate first, then the SDR rate.

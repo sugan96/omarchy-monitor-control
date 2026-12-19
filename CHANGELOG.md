@@ -2,6 +2,10 @@
 
 ## 0.4.2
 
+### Added
+
+- `brightness-key`, for brightness keys that follow the Brightness slider in HDR. The README has the bindings.
+
 ### Fixed
 
 - The Brightness slider works in HDR on monitors that lock their backlight there. Such a monitor accepts the change, reports success and stays where it was. The panel now checks the first change made in HDR. If the backlight didn't move, the slider sets Hyprland's SDR brightness instead, from 25% to 100% (50% is 1.0), and takes the place of the separate SDR brightness slider. The bar icon's scroll and the `brightness` IPC call follow. `hdrctl set backlight_locked 0` makes it check again.
