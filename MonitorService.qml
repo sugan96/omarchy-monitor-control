@@ -106,6 +106,29 @@ Item {
     }
   }
 
+  // The settings file changes from outside too (a keybinding running
+  // `hdrctl toggle`, the terminal): read the state again when it does.
+  readonly property string settingsPath: {
+    var base = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
+    return base + "/omarchy-monitor-control/settings"
+  }
+
+  FileView {
+    path: root.settingsPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: { reload(); external.restart() }
+  }
+
+  Timer {
+    id: external
+    interval: 400
+    onTriggered: {
+      if (ctl.running) { restart(); return }
+      root.refresh()
+    }
+  }
+
   Process {
     id: ctl
     running: false
