@@ -63,7 +63,9 @@ Item {
   }
 
   // Calls made while one runs wait here, in order; the last word wins anyway
-  // since each one is applied in full.
+  // since each one is applied in full. The queue is capped (see _run), so a
+  // stalled hdrctl can't make calls pile up behind it.
+  readonly property int _maxQueue: 8
   property var _queue: []
   property var _current: []
   // The state read the settle timer asked for, after a change.
@@ -104,13 +106,45 @@ Item {
 
   function _run(args) {
     if (ctl.running) {
-      _queue = _queue.concat([args])
+      // A call that is already waiting, word for word, would only repeat it.
+      // Not a toggle: two of them cancel out.
+      var key = JSON.stringify(args)
+      if (args[0] !== "toggle" && _queue.some(function(q) { return JSON.stringify(q) === key })) return
+      var queue = _queue
+      if (queue.length >= _maxQueue) {
+        // Full: a state read waiting is the one to let go, since any later
+        // call prints the state too. Otherwise this call is dropped.
+        var i = -1
+        for (var j = 0; j < queue.length; j++) if (queue[j][0] === "state") { i = j; break }
+        if (i < 0) {
+          lastError = "hdrctl is not answering; a change was dropped"  // i18n: ignore
+          return
+        }
+        queue = queue.slice(0, i).concat(queue.slice(i + 1))
+      }
+      _queue = queue.concat([args])
       return
     }
     _current = args
+    _timedOut = false
     ctl.command = [ctlPath].concat(args)
     if (args[0] === "set" || args[0] === "toggle" || args[0] === "apply") settle.restart()
     ctl.running = true
+    deadline.restart()
+  }
+
+  // hdrctl gives every hyprctl call a time limit, so a run ends on its own
+  // well inside this; past it the call is stopped, so the controls can't stay
+  // busy for good.
+  property bool _timedOut: false
+  Timer {
+    id: deadline
+    interval: 45000
+    onTriggered: {
+      if (!ctl.running) return
+      root._timedOut = true
+      ctl.running = false
+    }
   }
 
   // A monitor rule can land a moment after hdrctl returns, so read the live
@@ -158,10 +192,17 @@ Item {
     stdout: StdioCollector { id: out; waitForEnd: true }
     stderr: StdioCollector { id: err; waitForEnd: true }
     onExited: function(exitCode) {
+      deadline.stop()
       var verb = root._current.length > 0 ? root._current[0] : ""
       var settled = root._settleRead && verb === "state"
       if (settled) root._settleRead = false
-      if (verb === "apply") {
+      if (root._timedOut) {
+        root._timedOut = false
+        root.lastError = "hdrctl did not finish in time and was stopped"  // i18n: ignore
+        // Hyprland is likely not answering: keep the changes still waiting,
+        // but drop the extra state reads, and read the state once at the end.
+        root._queue = root._queue.filter(function(args) { return args[0] !== "state" }).concat([["state"]])
+      } else if (verb === "apply") {
         // apply prints nothing to parse; 3 (setup needed) is not an error here.
         if (exitCode !== 0 && exitCode !== 3) root.lastError = String(err.text || "").trim().slice(0, 200)
         root._queue = [["state"]].concat(root._queue)

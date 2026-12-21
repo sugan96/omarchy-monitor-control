@@ -76,6 +76,14 @@ declare -A S=(
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
+# Every hyprctl call has a time limit, so a compositor that stops answering
+# makes the call fail instead of leaving hdrctl (and the panel waiting on it)
+# hanging. HDRCTL_HYPRCTL_TIMEOUT is in seconds (default 2; a call that
+# ignores it is killed a second later). With the defaults, the slowest run (a
+# set that leaves HDR in steps, then learns the 10-bit limit) ends within
+# about 40 seconds; MonitorService.qml stops a run that goes past 45.
+hypr() { timeout -k 1 "${HDRCTL_HYPRCTL_TIMEOUT:-2}" hyprctl "$@"; }
+
 
 load() {
   local file=$STATE
@@ -118,7 +126,7 @@ save() {
 # Without Hyprland running the list is empty.
 MONITORS_JSON="[]"
 read_monitors() {
-  MONITORS_JSON=$(hyprctl monitors all -j 2>/dev/null) || MONITORS_JSON=""
+  MONITORS_JSON=$(hypr monitors all -j 2>/dev/null) || MONITORS_JSON=""
   jq -e 'type == "array"' <<<"$MONITORS_JSON" >/dev/null 2>&1 || MONITORS_JSON="[]"
 }
 monitors() { printf '%s\n' "$MONITORS_JSON"; }
@@ -496,7 +504,7 @@ apply() {
     return 0
   fi
   local out
-  if out=$(hyprctl eval 'if o.monitor_control then o.monitor_control.apply() else error("monitor-control is not loaded") end' 2>&1) &&
+  if out=$(hypr eval 'if o.monitor_control then o.monitor_control.apply() else error("monitor-control is not loaded") end' 2>&1) &&
     ! grep -qi 'error' <<<"$out"; then
     echo ok
   else
@@ -535,12 +543,20 @@ running_mode() {
 
 # Wait, up to HDRCTL_WAIT tenths of a second (default 40), for the monitor to
 # run at the bit depth (8 or 10) and, when given, within 0.5 Hz of the rate.
+# The wait is wall-clock time, not a count of reads, so reads that each run
+# into hyprctl's time limit can't stretch it out.
 # Prints the monitor's JSON as last read; returns 1 when it never got there.
 wait_for() {
-  local name="$1" depth="$2" rate="${3:-}" live i
-  for ((i = 0; i <= ${HDRCTL_WAIT:-40}; i++)); do
-    ((i == 0)) || sleep 0.1
-    live=$(hyprctl monitors all -j 2>/dev/null | jq -c --arg n "$name" '.[] | select(.name == $n)') || live=""
+  local name="$1" depth="$2" rate="${3:-}" live="" i
+  local wait=${HDRCTL_WAIT:-40}
+  [[ $wait =~ ^[0-9]{1,4}$ ]] || wait=40
+  local start=$SECONDS limit=$(((wait + 9) / 10))
+  for ((i = 0; i <= wait; i++)); do
+    if ((i > 0)); then
+      ((SECONDS - start < limit)) || break
+      sleep 0.1
+    fi
+    live=$(hypr monitors all -j 2>/dev/null | jq -c --arg n "$name" '.[] | select(.name == $n)') || live=""
     [[ -n $live ]] || continue
     if jq -e --arg d "$depth" --arg r "$rate" '
         ((.currentFormat | test("2101010")) == ($d == "10"))
