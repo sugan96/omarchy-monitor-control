@@ -2,8 +2,11 @@
 # Stub hyprctl for tests: logs its arguments to $STUB_LOG and answers
 # `monitors all -j` from $STUB_MONITORS (default: the captured fixture).
 # `eval` prints $STUB_EVAL_OUTPUT (default "ok") and exits $STUB_EVAL_EXIT.
+# With $STUB_HANG set, every call hangs that many seconds first, like a
+# compositor that stopped answering.
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 printf 'hyprctl %s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+[[ -z ${STUB_HANG:-} ]] || sleep "$STUB_HANG"
 case "$1 ${2:-}" in
   "monitors all" | "monitors -j") cat "${STUB_MONITORS:-$here/../hyprctl-monitors-all.json}" ;;
   "eval "*) printf '%s\n' "${STUB_EVAL_OUTPUT:-ok}"; exit "${STUB_EVAL_EXIT:-0}" ;;

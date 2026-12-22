@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4
+
+### Fixed
+
+- The panel can no longer stay busy for good when Hyprland stops answering. Every `hyprctl` call hdrctl makes now has a time limit (2 seconds, `HDRCTL_HYPRCTL_TIMEOUT` to change it), its waits for a mode count wall-clock time, and the panel stops an hdrctl run that goes past 45 seconds.
+- Calls made while hdrctl is busy no longer pile up. A call already waiting is not queued twice, and at most 8 wait: when the queue is full a waiting state read makes room, otherwise the new call is dropped and the panel says so.
+
 ## 0.4.3
 
 ### Changed

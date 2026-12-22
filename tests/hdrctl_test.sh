@@ -516,6 +516,40 @@ test_apply_eval_errors() {
 }
 t "apply when Hyprland reports an error" test_apply_eval_errors
 
+# --- a compositor that stops answering -----------------------------------------
+
+section "hdrctl time limits"
+
+# Every hyprctl call goes through hypr(), which gives it a time limit.
+test_hyprctl_calls_limited() {
+  local bare
+  bare=$(grep -nE '(^|[^_[:alnum:]-])hyprctl ' "$HDRCTL" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -v 'timeout ')
+  eq "no hyprctl call without the time limit" "" "$bare"
+}
+t "every hyprctl call has a time limit" test_hyprctl_calls_limited
+
+test_state_hung_hyprctl() {
+  export STUB_HANG=30 HDRCTL_HYPRCTL_TIMEOUT=1
+  local start=$SECONDS
+  run state
+  rc_is "state" 0
+  ok "state ends within a few seconds" test $((SECONDS - start)) -le 5
+  jqeq "no monitor seen" '[.monitor, .monitors]' '[null,[]]'
+}
+t "state with a hung hyprctl ends, with no monitor" test_state_hung_hyprctl
+
+test_set_hung_eval() {
+  set_up_hypr
+  write_settings "output=$GIGA"
+  export STUB_HANG=30 HDRCTL_HYPRCTL_TIMEOUT=1 HDRCTL_WAIT=20
+  local start=$SECONDS
+  run apply
+  ok "apply ends within a few seconds" test $((SECONDS - start)) -le 5
+  rc_is "apply fails" 1
+  contains "says Hyprland did not apply" "did not apply" "$ERR"
+}
+t "apply with a hung hyprctl fails instead of hanging" test_set_hung_eval
+
 # --- the sandbox itself --------------------------------------------------------
 
 section "test sandbox"
